@@ -233,7 +233,6 @@ export async function executeAppStatus(
   // reading as `chainState`, fred's as `provisionState` — and adopts the summary
   // the registry DERIVES from it rather than asserting one locally. That is what
   // lets the two sources disagree without either clobbering the other.
-  let currentStatus = app.status;
   let appUrl = app.url;
   let appConnection = app.connection;
   let endpointRefreshed = false;
@@ -244,10 +243,8 @@ export async function executeAppStatus(
   let providerStatus: string | undefined;
   let endpointInactive = false;
 
-  /** Write an observation and adopt the status the registry derives from it. */
   const recordObservation = (updates: Partial<Omit<AppEntry, 'leaseUuid'>>): void => {
-    const updated = appRegistry.updateApp(address, app.leaseUuid, updates);
-    if (updated) currentStatus = updated.status;
+    appRegistry.updateApp(address, app.leaseUuid, updates);
   };
 
   // Chain says closed/rejected/expired: the lease is gone. A pure CHAIN
@@ -265,9 +262,7 @@ export async function executeAppStatus(
   // If chain says active, reconcile with fred (or trust chain if fred unavailable)
   else if (leaseState === LeaseState.LEASE_STATE_ACTIVE) {
     statusUnavailable = false;
-    workloadStatusUnavailable = true;
     if (fredStatus && isTerminalLeaseState(fredStatus.state)) {
-      workloadStatusUnavailable = false;
       endpointInactive = true;
       // A terminal provider-side lease is a workload verdict even when the
       // chain still reports an active lease.
@@ -313,7 +308,7 @@ export async function executeAppStatus(
 
   const maintenance = !endpointInactive ? await reconcilePendingMaintenance(app, options, undefined, fredStatus?.provision_status) : undefined;
   const reconciledApp = appRegistry.getAppByLease(address, app.leaseUuid) ?? app;
-  currentStatus = reconciledApp.status;
+  const currentStatus = reconciledApp.status;
 
   const domainTargetsStale = !!app.connectionStale && !connectionRefreshed;
   // Keep the deployed endpoint intact, including its scheme, port, and path.

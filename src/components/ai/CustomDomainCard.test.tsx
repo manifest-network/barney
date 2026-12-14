@@ -10,6 +10,7 @@ vi.mock('../../contexts/aiStoreContext', () => ({
   useAIStore: (selector: (state: unknown) => unknown) => selector({ sendMessage, dnsStatuses }),
 }));
 
+import { DNS_STUCK_THRESHOLD_MS } from '../../config/constants';
 import { CustomDomainCard } from './CustomDomainCard';
 import type { CustomDomainCardData } from '../../contexts/aiTypes';
 
@@ -350,24 +351,25 @@ describe('CustomDomainCard', () => {
     expect(container.textContent).toMatch(/Pointed at wrong\.host/);
   });
 
-  it('suppresses the stuck-hint when the slice entry has a detail (mismatch)', () => {
-    dnsStatuses = new Map([
-      ['lease-1::app.example.com', {
-        kind: 'pending_dns',
-        expectedCnameTarget: 'auto.barney0.manifest0.net',
-        detail: 'Pointed at wrong.host — expected auto.barney0.manifest0.net',
-      }],
-    ]);
-    // Far in the future so the threshold has long elapsed.
-    const realNow = Date.now;
-    Date.now = () => realNow() + 10 * 60 * 1000;
+  it('resets the stuck hint when DNS details interrupt a pending check', () => {
+    vi.useFakeTimers();
+    const render = () => flushSync(() => root.render(createElement(CustomDomainCard, { data: makeData() })));
+    const advance = (ms: number) => flushSync(() => { vi.advanceTimersByTime(ms); });
     try {
-      flushSync(() => {
-        root.render(createElement(CustomDomainCard, { data: makeData() }));
-      });
-      expect(container.textContent).not.toMatch(/verify with/i);
+      render();
+      advance(DNS_STUCK_THRESHOLD_MS);
+      expect(container.textContent).toContain('DNS not visible yet');
+      dnsStatuses.set('lease-1::app.example.com', { kind: 'pending_dns', detail: 'Wrong target' });
+      render();
+      expect(container.textContent).not.toContain('DNS not visible yet');
+      dnsStatuses.clear();
+      render();
+      advance(DNS_STUCK_THRESHOLD_MS - 1);
+      expect(container.textContent).not.toContain('DNS not visible yet');
+      advance(1);
+      expect(container.textContent).toContain('DNS not visible yet');
     } finally {
-      Date.now = realNow;
+      vi.useRealTimers();
     }
   });
 

@@ -6,7 +6,7 @@ For an overview of the codebase, read [ARCHITECTURE.md](ARCHITECTURE.md). For un
 
 ## Prerequisites
 
-- **Node.js >= 22.19.0** (the production Docker build pins Node 22 via `Dockerfile`'s `node:22.19.0-alpine3.21` base; CI (`.github/workflows/ci.yml`) runs lint, the full Vitest suite, and typecheck+build on every pull request and push to `main`)
+- **Node.js >= 24.0.0** (the production Docker build pins Node 24 via `Dockerfile`'s `node:24.24.0-alpine3.25` base; CI (`.github/workflows/ci.yml`) runs lint, the full Vitest suite, and typecheck+build on every pull request and push to `main`)
 - **npm >= 10**
 - A **Morpheus API key** (request access from [mor.org](https://mor.org)) — required to test AI features
 - Optional: a local Manifest Network node, or use the public testnet endpoints (`https://nodes.liftedinit.tech/manifest/testnet/api`, `https://nodes.liftedinit.tech/manifest/testnet/rpc`)
@@ -27,8 +27,10 @@ The dev server starts at <http://localhost:3000>.
 Use `npm ci` for a checkout and `npm install` when intentionally updating the
 dependency graph. Normal peer resolution is supported; the root optional peers
 allow incompatible wallet dependency versions to remain nested under their
-consumers. See the [dependency audit](docs/audits/eng-832/README.md) for the exact
-constraints and residual advisory dispositions.
+consumers. Keep TypeScript on 5.9 while Web3Auth's Solana codecs require 5.x.
+The Node 24 requirement comes from `@solana-program/stake`. See the
+[dependency notes](docs/dev/security.md#dependency-advisories) for overrides
+and remaining advisories.
 
 ### Patches
 

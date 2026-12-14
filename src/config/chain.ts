@@ -38,7 +38,7 @@ function parseGasPriceDenom(gasPrice: string): string {
 const gasPriceAmount = parseGasPriceAmount(GAS_PRICE);
 const gasPriceDenom = parseGasPriceDenom(GAS_PRICE);
 
-export const manifestLocalChain: Chain = {
+export const manifestLocalChain = {
   chain_name: 'manifestlocal',
   chain_type: 'cosmos',
   chain_id: CHAIN_ID,
@@ -66,7 +66,7 @@ export const manifestLocalChain: Chain = {
     rest: [{ address: REST_URL, provider: 'local' }],
     grpc: [{ address: 'localhost:9090', provider: 'local' }],
   },
-};
+} satisfies Chain;
 
 export const manifestLocalAssets: AssetList = {
   chain_name: 'manifestlocal',

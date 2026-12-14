@@ -39,7 +39,7 @@ function main() {
   } else {
     // Recursive: barney emits ~30 async chunks under dist/static/js/async/*.js;
     // a lazily-loaded leak would land there and slip a non-recursive scan.
-    // Node floor is 22.19, so readdirSync's { recursive: true } is available.
+    // Node floor is 24, so readdirSync's { recursive: true } is available.
     for (const f of readdirSync(distJs, { recursive: true }).filter((n) => n.endsWith('.js'))) {
       if (hasMcpNeedle(readFileSync(join(distJs, f), 'utf8'))) {
         errors.push(`@modelcontextprotocol/sdk leaked into dist/static/js/${f}`);

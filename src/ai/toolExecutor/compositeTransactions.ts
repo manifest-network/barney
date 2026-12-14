@@ -1888,7 +1888,7 @@ export async function executeSetCustomDomain(
     return { success: false, error: `No lease items found for "${appName}". The lease may have been closed.` };
   }
 
-  let serviceName = '';
+  let serviceName: string;
   const namedItems = leaseItems.filter(i => i.serviceName !== '');
   const unnamedItems = leaseItems.filter(i => i.serviceName === '');
 

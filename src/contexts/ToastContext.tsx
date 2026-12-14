@@ -32,7 +32,7 @@ let toastIdCounter = 0;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const exitTimeoutsRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const exitTimeoutsRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
   // Cleanup exit timeouts on unmount
   useEffect(() => {
@@ -50,26 +50,31 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       if (!prev.some((t) => t.id === id && !t.exiting)) return prev;
       return prev.map((t) => (t.id === id ? { ...t, exiting: true } : t));
     });
-    const timeout = setTimeout(() => {
-      exitTimeoutsRef.current.delete(timeout);
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, TOAST_EXIT_MS);
-    exitTimeoutsRef.current.add(timeout);
   }, []);
+
+  // Both explicit dismissal and eviction use the same exit animation.
+  useEffect(() => {
+    const timeouts = exitTimeoutsRef.current;
+    for (const { id, exiting } of toasts) {
+      if (!exiting || timeouts.has(id)) continue;
+      timeouts.set(id, setTimeout(() => {
+        timeouts.delete(id);
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, TOAST_EXIT_MS));
+    }
+  }, [toasts]);
 
   const addToast = useCallback((type: ToastType, message: string, duration = TOAST_DEFAULT_DURATION_MS) => {
     const id = `toast-${++toastIdCounter}-${Date.now()}`;
-    setToasts((prev) => [...prev, { id, type, message, duration }]);
+    setToasts((prev) => {
+      const active = prev.filter((t) => !t.exiting);
+      const next = active.length < MAX_VISIBLE_TOASTS
+        ? prev
+        : prev.map((t) => t === active[0] ? { ...t, exiting: true } : t);
+      return [...next, { id, type, message, duration }];
+    });
     return id;
   }, []);
-
-  // Evict oldest when over limit
-  useEffect(() => {
-    const active = toasts.filter((t) => !t.exiting);
-    if (active.length > MAX_VISIBLE_TOASTS) {
-      removeToast(active[0].id);
-    }
-  }, [toasts, removeToast]);
 
   const success = useCallback((message: string, duration?: number) => {
     addToast('success', message, duration);

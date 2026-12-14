@@ -446,7 +446,7 @@ export async function executeMaintenance(
     return { outcome: 'failed', result: { success: false, error: `${verb} could not be prepared: ${detail}` } };
   } finally {
     if (reservation) {
-      let retainPending = false;
+      let retainPending: boolean;
       try {
         const saved = getPendingMaintenanceOperation(address, providerUrl, leaseUuid, chainId);
         retainPending = !!saved && saved.idempotencyKey === idempotencyKey && !!saved.dispatched;
