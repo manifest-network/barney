@@ -254,7 +254,7 @@ export { FAILURE_DETAIL_CHARS } from '../../config/constants';
  * `failureDetail` prefers fred v0.13.0's curated `reason`/`message` pair and
  * falls back to the deprecated `last_error`, so both provider eras work — never
  * read either field directly at a display site. Only the human-facing copy is
- * sanitized; callers keep the RAW value for logic (see the update rollback gate).
+ * sanitized; callers keep the RAW value for logic.
  */
 export function failureText(source: FredFailureSource, fallback: string): string {
   const detail = failureDetail(source);

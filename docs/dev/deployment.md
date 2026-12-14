@@ -21,65 +21,25 @@ Pin an exact tag in production. Pre-release tags do not update `:latest`.
 
 ## Fred compatibility (ENG-976)
 
-Barney explicitly selects SDK `fredCompatibility: "pr240"` for dev's provider,
-`https://s049-u002.manifest0.net/api/fred`, matching Fred
-`f42a639a8e3bbc5bd2c9e2faa525bfff54b8b72c`. All other provider URLs retain the
-SDK's `v0.13` contract. Manifest previews and deployment/update validation use
-the same provider selection as restart and update requests.
+SDK 0.26.0 uses the maintenance contract shared by Fred 0.14.3 and 0.15.0.
+Upgrade providers still running Fred 0.13 before rolling out this build.
+Remove `PUBLIC_FRED_COMPATIBILITY` from container and build configuration.
+The container logs a warning and continues startup if the old setting selects
+`v0.13` globally or for any provider. A `pr240`-only setting is ignored silently.
+Barney now validates manifests with the same rules for every provider and
+sends an `Idempotency-Key` on every restart and update.
 
-Map every provider running Fred v0.14 or later, the first release with PR 240's
-maintenance contract, to `pr240`; keep Fred v0.13.x providers on `v0.13`. A
-Fred v0.14 provider left on `v0.13` refuses every restart and update, because
-those requests carry no `Idempotency-Key`; the command does not run. Its
-operator can instead list a tenant address in
-`maintenance_legacy_idempotency_tenants` while the setting rolls out.
-
-Read-only status queries do not resolve this mutation compatibility setting;
-they can still observe chain state and provider health if it is invalid.
-
-`PUBLIC_FRED_COMPATIBILITY` optionally replaces this selection at container
-startup or build time. It accepts `v0.13`, `pr240`, or a JSON provider URL map,
-for example `{"https://s049-u002.manifest0.net/api/fred":"pr240"}`. Unlisted
-providers in a map use `v0.13`; `{}` explicitly disables the built-in dev
-override. URL paths are significant and trailing slashes are normalized.
-This setting is public configuration and requires no Vault credentials.
-The selection is parsed when a Fred-dependent operation runs. Invalid values
-fail that operation closed with a configuration error in chat; they do not
-prevent the application from loading. Correct the runtime/build setting and
-reload before trying the operation again.
-
-The dev edge must allow `Idempotency-Key` alongside `Authorization` and
-`Content-Type` for the existing Barney origin. A read-only preflight on
-2026-09-24 still returned only `Content-Type,Authorization,Accept`; the disallowed
-origin received no `Access-Control-Allow-Origin`. Updating Barney alone cannot
-enable browser maintenance until the Traefik policy is deployed.
-
-From a reviewed `manifest-deploy` checkout containing that CORS change, set
-dev's `barney_branch` to the reviewed ENG-976 Barney commit and use the existing
-operator workflow (with the deployment environment's existing credentials):
-
-```bash
-scripts/ansible-playbook playbooks/update-traefik.yml -i inventory/base -i inventory/dev --diff
-scripts/ansible-playbook playbooks/update-barney.yml -i inventory/base -i inventory/dev --diff
-```
-
-Verify the actual `/api/fred/v1/leases/<uuid>/restart` and `/update` OPTIONS
-responses permit `Idempotency-Key` for `https://barney.dev.manifest.network`,
-while an unlisted origin receives no allow-origin header. Then exercise a
-disposable workload from the browser: restart/update, exact retry after a lost
-response, and compensated failure. Record both runtime readiness and release
-outcome in [ENG-976](https://linear.app/liftedinit/issue/ENG-976). Local simulated
-transport tests do not establish these deployed-workload acceptance checks. The
-[ENG-976 boundary review](../audits/eng-976/README.md) records the implementation
-acceptance criteria, evidence and separate rollout gate.
+For each provider that serves requests across origins, allow the
+`Idempotency-Key`, `Authorization` and `Content-Type` request headers for
+the Barney origin. Check the OPTIONS responses for the restart and update
+routes before rollout.
 
 ## Provider allowlist (ENG-1457)
 
 `PUBLIC_PROVIDER_ALLOWLIST` restricts a Barney deployment to the listed
 providers. It is a JSON array of provider `api_url` values, for example
-`["https://barney.manifest.network/api/fred"]`. Matching uses the same
-canonical form as `PUBLIC_FRED_COMPATIBILITY`: paths are significant and
-trailing slashes are normalized. Like the other `PUBLIC_*` settings, it is
+`["https://barney.manifest.network/api/fred"]`. Matching preserves URL paths and
+normalizes trailing slashes. Like the other `PUBLIC_*` settings, it is
 written into `/config.js` at container start and needs no rebuild.
 
 Unset or empty, every provider registered on chain remains available. When it
@@ -92,7 +52,7 @@ is set, Barney treats every other provider as nonexistent:
 - Apps on other providers are hidden from the sidebar, every app tool
   (`list_apps`, `app_status`, logs, diagnostics, releases, restart, update,
   stop, custom domains) and background recovery. Barney sends them no Fred
-  request, so it never guesses a protocol for them. An app whose provider has
+  request. An app whose provider has
   not been resolved yet stays hidden until discovery resolves it.
 - Hidden apps stay in browser storage. Correcting the setting restores their
   local names and manifests. Their names stay reserved: a new deployment with

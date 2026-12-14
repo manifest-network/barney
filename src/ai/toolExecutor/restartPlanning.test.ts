@@ -9,7 +9,6 @@ import { runtimeConfig } from '../../config/runtimeConfig';
 import { makeRegistry } from './testHelpers';
 import type { ToolExecutorOptions } from './types';
 
-vi.mock('../../config/fredCompatibility', () => ({ fredCompatibilityForProvider: () => 'pr240' }));
 vi.mock('./maintenanceOperation', () => ({ getPendingMaintenanceOperation: vi.fn(), getSettledMaintenanceOperation: vi.fn(), markMaintenanceRecoveryAdvised: vi.fn() }));
 vi.mock('./maintenanceExecution', () => ({ executeMaintenance: vi.fn() }));
 vi.mock('./capabilityCtx', () => ({ buildBarneyCtx: vi.fn().mockResolvedValue({}) }));
@@ -284,7 +283,7 @@ describe('restart selection and saved operations', () => {
     expect(entries[1]).not.toHaveProperty('expectPending');
   });
 
-  it('shows a cancelled PR240 item as terminal and retains the cancellation reason', async () => {
+  it('shows a cancelled restart as terminal and retains the cancellation reason', async () => {
     const executionOptions = { ...options([app('web', 1)]), signing: {} as NonNullable<ToolExecutorOptions['signing']>, onProgress: vi.fn() };
     const confirmation = await executeRestartApp({ app_name: 'all' }, executionOptions);
     vi.mocked(executeMaintenance).mockResolvedValue({ outcome: 'cancelled', result: { success: false, error: 'Restart cancelled before dispatch.' } });

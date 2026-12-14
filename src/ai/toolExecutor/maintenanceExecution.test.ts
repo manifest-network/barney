@@ -7,6 +7,7 @@ import {
 import { getReadClient } from '../../api/readClient';
 import { providerFetch } from '../../api/providerFetchAdapter';
 import { getLeaseProvision, getLeaseReleases } from '../../api/fred';
+import { AI_LEASE_WAIT_TIMEOUT_MS, FRED_POLL_INTERVAL_MS } from '../../config/constants';
 import { runtimeConfig } from '../../config/runtimeConfig';
 import { sanitizeManifestForStorage, type AppEntry } from '../../registry/appRegistry';
 import { resolveAppUrl } from './deployUrl';
@@ -192,7 +193,43 @@ describe.each(['restart', 'update'] as const)('%s runtime observation after comm
   });
 });
 
+it('refuses a batch with a missing command key before dispatching any entry', async () => {
+  const { plans, options } = setup(['one', 'two']);
+  const entries = [plans[0], { ...plans[1], idempotencyKey: undefined }];
+  const result = await executeConfirmedRestartApp({ app_name: 'all', entries }, chain, options);
+  expect(result).toMatchObject({ success: false, error: expect.stringContaining('Invalid restart_app confirmation') });
+  expect(getLeaseReleases).not.toHaveBeenCalled();
+  expect(providerFetch).not.toHaveBeenCalled();
+});
+
 describe.each(['restart', 'update'] as const)('%s command recovery through the real SDK', (operation) => {
+  it('requires the approved key before reading releases or submitting a request', async () => {
+    const { plans: [plan], options } = setup();
+    const args = { ...plan, idempotencyKey: undefined };
+    const result = operation === 'restart'
+      ? await executeConfirmedRestartApp(args, chain, options)
+      : await executeConfirmedUpdateApp({ ...args, _generatedManifest: MANIFEST }, chain, options);
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining(`Invalid ${operation}_app confirmation`) });
+    expect(getLeaseReleases).not.toHaveBeenCalled();
+    expect(providerFetch).not.toHaveBeenCalled();
+  });
+
+  it('passes the approved key and cancellation signal through the SDK and waits separately', async () => {
+    const { plans: [plan], options } = setup();
+    const { signal } = new AbortController();
+    const result = await dispatch(operation, plan, { ...options, signal });
+    expect(result.error).toContain('unconfirmed');
+    const sdkCall = operation === 'restart' ? vi.mocked(restartApp) : vi.mocked(updateApp);
+    expect(sdkCall.mock.calls[0][2]).toMatchObject({
+      idempotencyKey: plan.idempotencyKey, providerUrl: plan.providerUrl, pollOptions: false, signal,
+    });
+    await expect(sdkCall.mock.results[0].value).resolves.toMatchObject({ idempotency_key: plan.idempotencyKey });
+    expect(requests()[0].key).toBe(plan.idempotencyKey);
+    expect(waitForLeaseStatus).toHaveBeenCalledWith(expect.anything(), plan.leaseUuid, expect.objectContaining({
+      signal, timeout: AI_LEASE_WAIT_TIMEOUT_MS, intervalMs: FRED_POLL_INTERVAL_MS,
+    }));
+  });
+
   it.each([
     ['lost response', 0, operation === 'restart' ? 'RESTART_INDETERMINATE' : 'UPDATE_INDETERMINATE'],
     ['busy conflict', 409, 'MAINTENANCE_REQUEST_FAILED'],
@@ -1450,7 +1487,7 @@ it('preserves complete SDK validation lists at update confirmation', async () =>
   const invalid = JSON.stringify({ services: Object.fromEntries(Array.from({ length: 12 }, (_, index) => [
     `web${index}`, { image: 'nginx', labels: { 'com.docker.compose.project': 'blocked' } },
   ])) });
-  const detail = await validateManifestForProvider(invalid, PROVIDER);
+  const detail = await validateManifestForProvider(invalid);
   expect(detail!.length).toBeGreaterThan(256);
   expect((await dispatch('update', plan, options, invalid)).error).toBe(`Update could not be prepared: ${detail}`);
   expect(providerFetch).not.toHaveBeenCalled();

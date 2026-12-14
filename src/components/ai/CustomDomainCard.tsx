@@ -20,7 +20,7 @@
  * interaction.
  */
 
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useState } from 'react';
 import { Globe, Copy, Check, AlertCircle } from 'lucide-react';
 import { useCopyToClipboard } from '../../hooks/useCopyToClipboard';
 import { useAIStore } from '../../contexts/aiStoreContext';
@@ -152,6 +152,27 @@ function NoDomainForm({ data }: { data: CustomDomainCardData }) {
   );
 }
 
+// Mount only while this domain is pending so leaving that state resets the timer.
+function PendingDnsHint({ fqdn }: { fqdn: string }) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setVisible(true), DNS_STUCK_THRESHOLD_MS);
+    return () => clearTimeout(timer);
+  }, []);
+
+  if (!visible) return null;
+  return (
+    <p className="custom-domain-card__hint" role="alert">
+      <AlertCircle className="w-3 h-3 inline mr-1" aria-hidden="true" />
+      DNS not visible yet. Public resolvers cache "not found" responses for several minutes
+      after a record is created — this often resolves itself. If{' '}
+      <code className="font-mono">dig {fqdn}</code>{' '}
+      shows the record locally but Barney still doesn't see it, your network may be blocking
+      the check.
+    </p>
+  );
+}
+
 function ActiveDomainView({ data }: { data: CustomDomainCardData }) {
   const { copyToClipboard, isCopied } = useCopyToClipboard();
   const sendMessage = useAIStore((state) => state.sendMessage);
@@ -163,28 +184,6 @@ function ActiveDomainView({ data }: { data: CustomDomainCardData }) {
   const kind = report?.kind ?? 'pending_dns';
   const detail = report?.detail;
   const target = report ? report.expectedCnameTarget : data.expectedCnameTarget;
-
-  // The stuck hint is purely a UI-side derivation: how long has this domain
-  // been showing as pending_dns *since this card mounted*. The slice itself
-  // doesn't carry that timestamp, and we don't need cross-component coherence
-  // — each rendering of the card can re-arm.
-  const pendingSinceRef = useRef<number | null>(null);
-  const [showStuckHint, setShowStuckHint] = useState(false);
-  useEffect(() => {
-    if (kind !== 'pending_dns' || detail) {
-      pendingSinceRef.current = null;
-      setShowStuckHint(false);
-      return;
-    }
-    pendingSinceRef.current ??= Date.now();
-    const elapsed = Date.now() - pendingSinceRef.current;
-    if (elapsed >= DNS_STUCK_THRESHOLD_MS) {
-      setShowStuckHint(true);
-      return;
-    }
-    const t = setTimeout(() => setShowStuckHint(true), DNS_STUCK_THRESHOLD_MS - elapsed);
-    return () => clearTimeout(t);
-  }, [kind, detail]);
 
   const handleChange = useCallback(() => {
     void sendMessage(`Change the custom domain for ${data.appName}`);
@@ -238,16 +237,7 @@ function ActiveDomainView({ data }: { data: CustomDomainCardData }) {
         </div>
       )}
 
-      {showStuckHint && (
-        <p className="custom-domain-card__hint" role="alert">
-          <AlertCircle className="w-3 h-3 inline mr-1" aria-hidden="true" />
-          DNS not visible yet. Public resolvers cache "not found" responses for several minutes
-          after a record is created — this often resolves itself. If{' '}
-          <code className="font-mono">dig {data.fqdn}</code>{' '}
-          shows the record locally but Barney still doesn't see it, your network may be blocking
-          the check.
-        </p>
-      )}
+      {kind === 'pending_dns' && !detail && <PendingDnsHint key={data.fqdn} fqdn={data.fqdn} />}
 
       {data.serviceName && (
         <p className="custom-domain-card__detail">

@@ -11,28 +11,27 @@ import {
   asProviderUuid,
   noopLogger,
 } from '@manifest-network/manifest-sdk';
-import { ManifestMCPError, ManifestMCPErrorCode } from '@manifest-network/manifest-sdk';
+import { ManifestMCPErrorCode } from '@manifest-network/manifest-sdk';
 import { getCreditAccount, getLease, LeaseState } from '../../api/billing';
 import { getDeployableProviders } from '../../api/deployableCatalog';
 import { isProviderAllowed, ProviderAllowlistError } from '../../config/providerAllowlist';
 import { resolveSizeOrCheapest } from '../../api/skuTiers';
-import { ProviderApiError } from '../../api/provider-api';
-import { getLeaseProvision, type FredLeaseStatus } from '../../api/fred';
+import type { FredLeaseStatus } from '../../api/fred';
 import { DENOMS } from '../../api/config';
 import { fromBaseUnits, toBaseUnits } from '../../utils/format';
 import { logError } from '../../utils/errors';
 import { sanitizeForDisplay } from '../../utils/sanitizeText';
 import { finishDisplaySentence } from '../../utils/displaySentence';
 import { isAbortError, withTimeout } from '../../api/utils';
-import { AI_BATCH_GUIDANCE_CHARS, AI_DEPLOY_PROVISION_TIMEOUT_MS, AI_LEASE_WAIT_TIMEOUT_MS, FRED_POLL_INTERVAL_MS } from '../../config/constants';
-import { connectionPatch, deriveUrlFromConnection, FAILURE_DETAIL_CHARS, failureText, resolveAppEndpoint } from './helpers';
+import { AI_BATCH_GUIDANCE_CHARS, AI_DEPLOY_PROVISION_TIMEOUT_MS, FRED_POLL_INTERVAL_MS } from '../../config/constants';
+import { connectionPatch, deriveUrlFromConnection, FAILURE_DETAIL_CHARS } from './helpers';
 import { appCardConnection } from './appCardConnection';
 import { normalizeFqdn, resolveExpectedCnameTarget } from '../../utils/connection';
 import { getLeaseItemsForLease } from '../../api/leaseItems';
 import { queryLeaseByCustomDomain } from '../../api/leaseByCustomDomain';
 import { getDomainForService } from '../../api/leaseDomains';
 import { validateAll, apexRecordKindLabel } from '../../utils/customDomainValidation';
-import { validateAppName, sanitizeManifestForStorage, type AppEntry, type ProvisionState } from '../../registry/appRegistry';
+import { validateAppName, sanitizeManifestForStorage, type AppEntry } from '../../registry/appRegistry';
 import { buildStackManifest, mergeManifest, resolveGeneratedPassword } from '../manifest';
 import { createProgressReporter } from '../progress';
 import { pendingMaintenanceStopWarning } from './maintenanceStopWarning';
@@ -41,13 +40,9 @@ import type { ToolResult, ToolExecutorOptions, PayloadAttachment } from './types
 import type { SigningContext } from './types';
 import { runBatchWithConcurrency, summarizeBatchResult } from './batchRunner';
 import type { DeployFailureDiagnostic } from './deployDiagnostic';
-import { deployManifest, stopApp, fundCredits, setItemCustomDomain as monoSetItemCustomDomain, waitForLeaseStatus, isLeaseFailureTerminal, restartApp, updateApp, describeFredFailure, isKnownFailureReason, type FredAuthCtx, type DeployCallOptions, type StopAppResult, type TerminalChainState } from '@manifest-network/manifest-sdk/deploy';
-import { nextStepFor } from './failureGuidance';
-import { isUnsettledProvisionStatus } from './provisionStatus';
+import { createMaintenanceIdempotencyKey, deployManifest, stopApp, fundCredits, setItemCustomDomain as monoSetItemCustomDomain, type FredAuthCtx, type DeployCallOptions, type StopAppResult, type TerminalChainState } from '@manifest-network/manifest-sdk/deploy';
 import { buildBarneyCtx } from './capabilityCtx';
-import { fredCompatibilityForProvider } from '../../config/fredCompatibility';
 import { runtimeConfig } from '../../config/runtimeConfig';
-import { createMaintenanceIdempotencyKey } from '@manifest-network/manifest-sdk/deploy';
 import { getPendingMaintenanceOperation, getSettledMaintenanceOperation, markMaintenanceRecoveryAdvised, retireAbsentMaintenanceOperation } from './maintenanceOperation';
 import { executeMaintenance } from './maintenanceExecution';
 import { MAINTENANCE_ATTACHMENT_UNUSED_MESSAGE, recoverMaintenancePayload } from './maintenancePayload';
@@ -56,8 +51,7 @@ import {
   canPlanMaintenanceCompletions, captureMaintenanceCompletionEpoch, MAINTENANCE_CAPACITY_MESSAGE,
   releaseMaintenanceCompletionReservation, releaseSettledMaintenanceCompletion, reserveMaintenanceCompletions,
 } from './maintenanceCompletion';
-import { creditAmountSchema, parseTransactionPlan, transactionConfirmation } from './transactionPlans';
-import { browserEventTransport } from '../../api/eventTransport';
+import { creditAmountSchema, parseTransactionPlan, transactionConfirmation, type RestartEntry } from './transactionPlans';
 import {
   buildImageManifestFromArgs,
   buildPayloadFromManifest,
@@ -122,33 +116,6 @@ function transactionErrorForDisplay(error: unknown, fallback: string): string {
   return `${detail} ${sent === false
     ? 'No transaction was sent.'
     : 'The transaction may still commit on-chain. Check on-chain status before retrying; do not blindly retry.'}`;
-}
-
-/**
- * The provisioning OBSERVATION carried by a `waitForLeaseStatus` REJECTION.
- *
- * A poll timeout is SILENCE, not a verdict — the same `'poll'` vs
- * `'poll_verdict'` split `deployError.ts` draws. A provider VERDICT never
- * reaches here: `waitForLeaseStatus` RESOLVES at any terminal state (the caller
- * classifies that with `isLeaseFailureTerminal`), so every rejection is a
- * non-verdict — deadline, setup failure, status-read error, abort. Keep the
- * `'poll_verdict'` arm on `'failed'` in case a future build routes a real
- * verdict out through the rejection. Contract source: manifest-mcp-fred
- * `dist/tools/waitForLeaseStatus.js`.
- *
- * `isTransientProviderError` is deliberately not consulted — "worth retrying"
- * is orthogonal to "did the workload come up".
- */
-function provisionObservationFromWaitError(error: unknown): ProvisionState | undefined {
-  if (ProviderApiError.isProviderApiError(error) && error.kind === 'poll_verdict') return 'failed';
-  // Silence supplies no runtime observation, including on an app whose prior
-  // readiness is unknown. A separate flag schedules a fresh background read.
-  return undefined;
-}
-
-/** A definitive runtime observation completes a previously requested recheck. */
-function settledReadinessPatch(previous: Pick<AppEntry, 'readinessStale'> | null | undefined): Pick<Partial<AppEntry>, 'readinessStale'> {
-  return previous?.readinessStale ? { readinessStale: false } : {};
 }
 
 /**
@@ -420,7 +387,7 @@ export async function executeDeployApp(
   // Example attachments carry a UI-only notice. Validate the same normalized
   // body that confirmation uploads, while retaining the notice in the plan.
   payload = await buildPayloadFromManifest(new TextDecoder().decode(payload.bytes));
-  const manifestError = await validateManifestForProvider(new TextDecoder().decode(payload.bytes), provider.apiUrl);
+  const manifestError = await validateManifestForProvider(new TextDecoder().decode(payload.bytes));
   if (manifestError) return { success: false, error: manifestError };
 
   // Pricing is normalized to $/hour at the source (`resolveSkuTiers`).
@@ -1415,15 +1382,13 @@ export async function executeRestartApp(
       reason = `App "${app.name}" has no provider URL.`;
     } else {
       try {
-        pending = fredCompatibilityForProvider(app.providerUrl) === 'pr240'
-          ? getPendingMaintenanceOperation(address, app.providerUrl, app.leaseUuid, options.authorization?.chainId)
-          : undefined;
+        pending = getPendingMaintenanceOperation(address, app.providerUrl, app.leaseUuid, options.authorization?.chainId);
         if (pending) await markMaintenanceRecoveryAdvised(pending, options.onMaintenanceRecoveryAdvice);
-        const settled = !pending && fredCompatibilityForProvider(app.providerUrl) === 'pr240'
+        const settled = !pending
           ? getSettledMaintenanceOperation(address, app.providerUrl, app.leaseUuid, options.authorization?.chainId)
           : undefined;
         if (settled) releaseSettledMaintenanceCompletion(settled);
-        const recoveryIntent = !pending && fredCompatibilityForProvider(app.providerUrl) === 'pr240'
+        const recoveryIntent = !pending
           ? getMaintenanceRecoveryIntent({ address, providerUrl: app.providerUrl, leaseUuid: app.leaseUuid, chainId: options.authorization?.chainId }) : undefined;
         if (pending && args.new_command === true) {
           reason = `The ${pending.operation} of "${app.name}" is unresolved. A new command cannot replace it; recover the saved command first.`;
@@ -1465,7 +1430,7 @@ export async function executeRestartApp(
   if (selected.length === 0) {
     return { success: false, error: `No eligible apps to restart.${skipped.length ? ` ${skipped.join(' ')}` : ''}` };
   }
-  const newCommands = selected.filter(({ app, pending }) => !pending && fredCompatibilityForProvider(app.providerUrl!) === 'pr240').length;
+  const newCommands = selected.filter(({ pending }) => !pending).length;
   if (!canPlanMaintenanceCompletions({ address, chainId: options.authorization?.chainId ?? runtimeConfig.PUBLIC_CHAIN_ID }, newCommands)) {
     return { success: false, error: MAINTENANCE_CAPACITY_MESSAGE };
   }
@@ -1473,9 +1438,7 @@ export async function executeRestartApp(
     app_name: app.name,
     leaseUuid: app.leaseUuid,
     providerUrl: app.providerUrl!,
-    ...(fredCompatibilityForProvider(app.providerUrl!) === 'pr240'
-      ? { idempotencyKey: pending?.idempotencyKey ?? createMaintenanceIdempotencyKey() }
-      : {}),
+    idempotencyKey: pending?.idempotencyKey ?? createMaintenanceIdempotencyKey(),
     ...(pending ? { expectPending: true as const } : {}),
     ...(previousOperationKey ? { previousOperationKey } : {}),
     ...(recoveryIntentKey ? { recoveryIntentKey } : {}),
@@ -1495,30 +1458,7 @@ export async function executeRestartApp(
     : `Restart app "${entries[0].app_name}"? The app will be briefly unavailable during restart.${args.new_command === true && entries[0].previousOperationKey ? ' This starts a NEW command after the previous settled operation.' : ''}`);
 }
 
-/**
- * Execute restart_app after user confirmation.
- * Supports batch restart when args.entries is present (from app_name="all" or comma-separated).
- *
- * restart_app and update_app issue the action through the SDK's own lifecycle
- * primitives (`restartApp` / `updateApp` from `@manifest-network/manifest-sdk/deploy`,
- * ENG-774), then (ENG-312 Phase 6) wait for readiness via the SDK's
- * `waitForLeaseStatus` with a browser `EventTransport` (WS live-status, poll
- * fallback). Do not "finish migrating" them to `deployManifest` — that
- * primitive is create-lease + deploy, not update/restart.
- *
- * PR240 uses executeMaintenance to retain command identity and verify releases
- * separately from runtime readiness. The legacy path below remains for v0.13.
- * Both call options are MANDATORY:
- *   - `pollOptions: false` — return straight after the provider POST, leaving
- *     Barney's readiness and operation-outcome checks in charge. The SDK owns
- *     fresh authentication, pre-dispatch cancellation and recovery diagnostics.
- *   - `providerUrl` — selects the fast path; omitting it silently adds two
- *     chain reads per call.
- *
- * ⚠️ The readiness wait mints its own per-poll ADR-036 status token through
- * `ctx.providerAuth` (the same non-reentrant signing mutex), so it must NEVER
- * be wrapped in a caller-side signing mutex / sign-lock — that would deadlock.
- */
+// Single and batch restarts share the same command recovery and readiness checks.
 export async function executeConfirmedRestartApp(
   args: Record<string, unknown>,
   clientManager: CosmosClientManager,
@@ -1527,195 +1467,33 @@ export async function executeConfirmedRestartApp(
   const parsed = parseTransactionPlan('restart_app', args);
   if (!parsed.success) return parsed;
   const plan = parsed.data;
-  const { address, appRegistry, signing, signal } = options;
-  const onProgress = createProgressReporter(options.onProgress);
+  const { address, appRegistry, signing } = options;
   if (!address) return { success: false, error: 'Wallet not connected' };
   if (!appRegistry) return { success: false, error: 'App registry not available' };
   if (!signing) return { success: false, error: 'Wallet does not support message signing' };
 
-  // Batch restart
   if ('entries' in plan) {
-    const entries = plan.entries;
-    return executeConfirmedBatchRestart(
-      entries,
-      address,
-      appRegistry,
-      signing,
-      onProgress,
-      signal,
-      clientManager,
-      options.assertAuthorization,
-      options.authorization,
-      options.onMaintenanceRecoveryAdvice,
-    );
+    return executeConfirmedBatchRestart(plan.entries, address, { ...options, clientManager });
   }
-
-  if (fredCompatibilityForProvider(plan.providerUrl) === 'pr240') {
-    return (await executeMaintenance({ ...plan, operation: 'restart' }, { ...options, clientManager })).result;
-  }
-
-  // ENG-312 Phase 6: the readiness wait now runs through the SDK's
-  // waitForLeaseStatus with a browser EventTransport (WS live-status, poll
-  // fallback). It mints its own per-poll ADR-036 status token via
-  // ctx.providerAuth — NEVER wrap it in a caller-side sign-lock (reentrant mutex
-  // deadlock).
-  const ctx = await buildBarneyCtx(clientManager, signing, { events: browserEventTransport });
-
-  // Single restart
-  const name = plan.app_name;
-  const leaseUuid = plan.leaseUuid;
-  const providerUrl = plan.providerUrl;
-
-  onProgress?.({ phase: 'restarting', detail: 'Restarting app...', operation: 'restart' });
-
-  options.assertAuthorization?.();
-  try {
-    // The primitive mints its OWN ADR-036 token through ctx.providerAuth, so
-    // never wrap it in a caller-side sign-lock (reentrant mutex deadlock).
-    await restartApp(ctx, { address, leaseUuid }, { pollOptions: false, providerUrl, signal });
-  } catch (error) {
-    logError('compositeTransactions.executeConfirmedRestartApp', error);
-    // A conflict is a request verdict, not a workload-health observation.
-    if (ProviderApiError.isProviderApiError(error) && error.status === 409) {
-      onProgress?.({ phase: 'failed', detail: 'Restart request conflicted', operation: 'restart' });
-      return { success: false, error: `Cannot restart "${name}": the provider reports conflicting work or an invalid state. Check app_status and app_releases before another command.` };
-    }
-    if (isIndeterminateMaintenanceError(error)) {
-      appRegistry.updateApp(address, leaseUuid, { connectionStale: true, readinessStale: true });
-      onProgress?.({ phase: 'failed', detail: 'Restart outcome unknown', operation: 'restart' });
-      return { success: false, error: `Restart outcome for "${name}" is unknown. Check app_status and app_releases before another command; this provider has no command deduplication. Do not automatically retry or stop/redeploy.` };
-    }
-    // `restartApp` calls `signal?.throwIfAborted()` after the token mint and
-    // before the non-idempotent POST, so an abort here means the provider was
-    // never asked and the app is untouched — marking it 'failed' would drop a
-    // healthy app out of list_apps(). Any new chat message aborts the shared
-    // controller, so this is the ordinary path, not an edge case.
-    if (isAbortError(error)) {
-      onProgress?.({ phase: 'failed', detail: 'Restart cancelled', operation: 'restart' });
-      // No observation written — the entry keeps what it last legitimately had.
-      return {
-        success: false,
-        error: `Restart of "${name}" was cancelled before the provider was asked; the app is unchanged.`,
-      };
-    }
-    const errorMsg = sanitizeForDisplay(error instanceof Error ? error.message : 'Unknown error', FAILURE_DETAIL_CHARS);
-    onProgress?.({ phase: 'failed', detail: `Restart failed: ${errorMsg}`, operation: 'restart' });
-    // Request errors alone supply no observation of workload health.
-    return { success: false, error: `Restart failed: ${errorMsg}` };
-  }
-
-  // Poll for readiness
-  onProgress?.({ phase: 'provisioning', detail: 'Waiting for app to come back up...', operation: 'restart' });
-
-  try {
-    const fredStatus = await waitForLeaseStatus(ctx, asLeaseUuid(leaseUuid), {
-      timeout: AI_LEASE_WAIT_TIMEOUT_MS,
-      intervalMs: FRED_POLL_INTERVAL_MS,
-      signal,
-      onStatus: (status) => {
-        onProgress?.({
-          phase: 'provisioning',
-          detail: status.phase || 'Waiting for restart...',
-          fredStatus: status,
-          operation: 'restart',
-        });
-      },
-    });
-
-    // Legacy v0.13 only (pr240 uses executeMaintenance above). NO /provision gate — do NOT mirror the update
-    // one onto restart. When a restart fails and the rollback restores the old
-    // containers, fred CLEARS reason/message/last_error and reports a clean
-    // 'ready' (`onEnterReadyFromReplaceRecovered`, guarded on
-    // `OldStopped && Operation == "restart"`, fred
-    // internal/backend/shared/leasesm/lease_sm.go); only fail_count moves. The
-    // gate would never fire. The update gate works because an update KEEPS them.
-    if (!isLeaseFailureTerminal(fredStatus)) {
-      const { url: connectionUrl, connection } = await resolveAppUrl(
-        providerUrl, leaseUuid, fredStatus, address, signing,
-        'compositeTransactions.executeConfirmedRestartApp'
-      );
-      const previous = appRegistry.getAppByLease(address, leaseUuid);
-
-      // Provider observation: the wait resolved non-terminal — the workload is up.
-      appRegistry.updateApp(address, leaseUuid, {
-        provisionState: 'confirmed',
-        ...settledReadinessPatch(previous),
-        ...connectionPatch({ url: connectionUrl, connection, connectionStale: !connection }, previous),
-      });
-      onProgress?.({ phase: 'ready', operation: 'restart' });
-
-      return {
-        success: true,
-        data: {
-          message: `App "${name}" has been restarted.`,
-          name,
-          url: connectionUrl ?? (previous ? resolveAppEndpoint(previous) : undefined),
-          status: 'running',
-        },
-      };
-    }
-
-    // Non-active terminal state or failed provision — the provider gave a verdict.
-    appRegistry.updateApp(address, leaseUuid, {
-      provisionState: 'failed', ...settledReadinessPatch(appRegistry.getAppByLease(address, leaseUuid)),
-    });
-    onProgress?.({ phase: 'failed', detail: failureText(fredStatus, 'Restart failed'), operation: 'restart' });
-    return { success: false, error: `Restart failed: ${failureText(fredStatus, 'App did not come back up')}` };
-  } catch (error) {
-    logError('compositeTransactions.executeConfirmedRestartApp.polling', error);
-    // waitForLeaseStatus REJECTS on timeout/setup/transport error and on abort.
-    // Preserve earlier readiness when the provider gave no new verdict.
-    // Even a cancelled wait follows an accepted POST, so invalidate inventory
-    // for background observation without asserting that runtime health changed.
-    const observation = provisionObservationFromWaitError(error);
-    if (isAbortError(error)) {
-      appRegistry.updateApp(address, leaseUuid, { connectionStale: true, readinessStale: true });
-    } else {
-      appRegistry.updateApp(address, leaseUuid, {
-        ...(observation !== undefined && { provisionState: observation }),
-        ...(observation === 'failed' && settledReadinessPatch(appRegistry.getAppByLease(address, leaseUuid))),
-        ...(observation !== 'failed' && { connectionStale: true, readinessStale: true }),
-      });
-    }
-    if (observation === 'failed') {
-      const detail = sanitizeForDisplay(error instanceof Error ? error.message : 'App did not come back up', FAILURE_DETAIL_CHARS);
-      onProgress?.({ phase: 'failed', detail, operation: 'restart' });
-      return { success: false, error: `Restart failed: ${detail}` };
-    }
-    onProgress?.({ phase: 'failed', detail: 'Restart not confirmed', operation: 'restart' });
-    return { success: false, error: `Restart may still be in progress. Use app_status("${name}") to check.` };
-  }
+  return (await executeMaintenance({ ...plan, operation: 'restart' }, { ...options, clientManager })).result;
 }
 
-/**
- * Batch restart: restart multiple apps concurrently with bounded concurrency.
- * Uses a signing mutex to serialize signArbitrary calls (shared wallet sequence numbers).
- */
+/** Reserve capacity for the whole batch before sending any restart. */
 async function executeConfirmedBatchRestart(
-  entries: Array<{ app_name: string; leaseUuid: string; providerUrl: string; idempotencyKey?: string; expectPending?: boolean; previousOperationKey?: string; recoveryIntentKey?: string }>,
+  entries: RestartEntry[],
   address: string,
-  appRegistry: ToolExecutorOptions['appRegistry'] & object,
-  signing: SigningContext,
-  onProgress: ToolExecutorOptions['onProgress'],
-  signal: AbortSignal | undefined,
-  clientManager: CosmosClientManager,
-  assertAuthorization: ToolExecutorOptions['assertAuthorization'],
-  authorization: ToolExecutorOptions['authorization'],
-  onMaintenanceRecoveryAdvice: ToolExecutorOptions['onMaintenanceRecoveryAdvice'],
+  options: ToolExecutorOptions,
 ): Promise<ToolResult> {
-  const chainId = authorization?.chainId ?? runtimeConfig.PUBLIC_CHAIN_ID;
+  const { signal } = options;
+  const onProgress = createProgressReporter(options.onProgress);
+  const chainId = options.authorization?.chainId ?? runtimeConfig.PUBLIC_CHAIN_ID;
   const completionEpoch = captureMaintenanceCompletionEpoch({ address, chainId });
-  const maintenanceEntries = entries.filter((entry) => fredCompatibilityForProvider(entry.providerUrl) === 'pr240');
-  if (maintenanceEntries.some((entry) => !entry.idempotencyKey)) {
-    return { success: false, error: 'This maintenance confirmation has no saved command key. Plan the command again before continuing.' };
-  }
   let candidates;
   try {
-    candidates = maintenanceEntries.map((entry) => {
+    candidates = entries.map((entry) => {
       const saved = getPendingMaintenanceOperation(address, entry.providerUrl, entry.leaseUuid, chainId);
       return {
         ...entry, address, chainId, operation: 'restart' as const,
-        idempotencyKey: entry.idempotencyKey!,
         recovery: !!entry.expectPending || (saved?.operation === 'restart' && saved.idempotencyKey === entry.idempotencyKey),
       };
     });
@@ -1727,10 +1505,6 @@ async function executeConfirmedBatchRestart(
   try {
     const batchEntries = entries.map((e) => ({ ...e, name: e.app_name }));
 
-    // One shared ctx for all concurrent waits (WS live-status via the browser
-    // EventTransport; poll fallback). Never wrapped in a caller-side sign-lock.
-    const ctx = await buildBarneyCtx(clientManager, signing, { events: browserEventTransport });
-
     const { succeeded, failed, unconfirmed, cancelled, batchProgress } = await runBatchWithConcurrency({
       entries: batchEntries,
       intermediatePhases: ['provisioning', 'restarting'],
@@ -1741,134 +1515,25 @@ async function executeConfirmedBatchRestart(
       executeOne: async (entry, _i, updateProgress) => {
         const name = entry.app_name;
 
-        if (fredCompatibilityForProvider(entry.providerUrl) === 'pr240') {
-          const execution = await executeMaintenance({ ...entry, operation: 'restart' }, {
-            address, appRegistry, signing, signal, clientManager, assertAuthorization, authorization, onMaintenanceRecoveryAdvice,
-            tiers: [],
-            onProgress: (progress) => updateProgress(progress.phase, progress.detail),
-          });
-          if (execution.outcome === 'succeeded') {
-            const data = execution.result.data as { localCleanupPending?: boolean; replayed?: boolean; message?: string } | undefined;
-            return { name, url: execution.url,
-              ...(data?.localCleanupPending && { localCleanupPending: true }),
-              ...(data?.replayed && { replayed: true }),
-              ...((data?.localCleanupPending || data?.replayed) && {
-                detail: data.message ?? 'The provider outcome was previously verified; no new request was sent.',
-              }),
-            };
-          }
-          if (execution.outcome === 'failed') {
-            updateProgress('failed', execution.result.error);
-            return null;
-          }
-          return { name, outcome: execution.outcome, detail: execution.result.error };
+        const execution = await executeMaintenance({ ...entry, operation: 'restart' }, {
+          ...options,
+          onProgress: (progress) => updateProgress(progress.phase, progress.detail),
+        });
+        if (execution.outcome === 'succeeded') {
+          const data = execution.result.data as { localCleanupPending?: boolean; replayed?: boolean; message?: string } | undefined;
+          return { name, url: execution.url,
+            ...(data?.localCleanupPending && { localCleanupPending: true }),
+            ...(data?.replayed && { replayed: true }),
+            ...((data?.localCleanupPending || data?.replayed) && {
+              detail: data.message ?? 'The provider outcome was previously verified; no new request was sent.',
+            }),
+          };
         }
-
-        updateProgress('restarting', 'Restarting...');
-
-        // Called DIRECTLY under runBatchWithConcurrency: the primitive mints its
-        // own ADR-036 token through the non-reentrant signing mutex, exactly as
-        // batch deploy calls deployManifest directly.
-        try {
-          assertAuthorization?.();
-          signal?.throwIfAborted();
-        } catch (error) {
-          logError('executeConfirmedBatchRestart.guard', error);
-          updateProgress('failed', 'Cancelled before the provider was asked');
-          return { name, outcome: 'cancelled' as const };
-        }
-        try {
-          await restartApp(
-            ctx,
-            { address, leaseUuid: entry.leaseUuid },
-            { pollOptions: false, providerUrl: entry.providerUrl, signal }
-          );
-        } catch (error) {
-          logError('executeConfirmedBatchRestart.restart', error);
-          if (ProviderApiError.isProviderApiError(error) && error.status === 409) {
-            updateProgress('failed', 'Provider reports conflicting work or an invalid state');
-            return null;
-          }
-          if (isIndeterminateMaintenanceError(error)) {
-            appRegistry.updateApp(address, entry.leaseUuid, { connectionStale: true, readinessStale: true });
-            updateProgress('unconfirmed', 'Restart outcome unknown');
-            return { name, outcome: 'unconfirmed' as const, detail: 'Check app_status and app_releases before another command; do not automatically retry or stop/redeploy.' };
-          }
-          // Same abort guard as the single path, and it bites hardest here: a
-          // "restart all" queues most entries behind the signing mutex, so one new
-          // chat message aborts several at once. Never restarted, still healthy.
-          if (isAbortError(error)) {
-            updateProgress('failed', 'Cancelled before the provider was asked');
-            return { name, outcome: 'cancelled' as const };
-          }
-          const errorMsg = sanitizeForDisplay(error instanceof Error ? error.message : 'Unknown error', FAILURE_DETAIL_CHARS);
-          updateProgress('failed', `Restart failed: ${errorMsg}`);
-          // A request error alone supplies no observation of workload health.
+        if (execution.outcome === 'failed') {
+          updateProgress('failed', execution.result.error);
           return null;
         }
-
-        // Poll for readiness
-        updateProgress('provisioning', 'Waiting for app to come back up...');
-
-        try {
-          const fredStatus = await waitForLeaseStatus(ctx, asLeaseUuid(entry.leaseUuid), {
-            timeout: AI_LEASE_WAIT_TIMEOUT_MS,
-            intervalMs: FRED_POLL_INTERVAL_MS,
-            signal,
-            onStatus: (status) => {
-              updateProgress('provisioning', status.phase || 'Restarting...');
-            },
-          });
-
-          if (!isLeaseFailureTerminal(fredStatus)) {
-            const { url: connectionUrl, connection } = await resolveAppUrl(
-              entry.providerUrl, entry.leaseUuid, fredStatus, address, signing,
-              'executeConfirmedBatchRestart'
-            );
-            const previous = appRegistry.getAppByLease(address, entry.leaseUuid);
-
-            appRegistry.updateApp(address, entry.leaseUuid, {
-              provisionState: 'confirmed',
-              ...settledReadinessPatch(previous),
-              ...connectionPatch({ url: connectionUrl, connection, connectionStale: !connection }, previous),
-            });
-            updateProgress('ready', 'App is live!');
-            return { name, url: connectionUrl ?? (previous ? resolveAppEndpoint(previous) : undefined) };
-          }
-
-          appRegistry.updateApp(address, entry.leaseUuid, {
-            provisionState: 'failed', ...settledReadinessPatch(appRegistry.getAppByLease(address, entry.leaseUuid)),
-          });
-          updateProgress('failed', failureText(fredStatus, 'Restart failed'));
-          return null;
-        } catch (error) {
-          logError('executeConfirmedBatchRestart.poll', error);
-          // An abort at the WAIT site is the same event as one at the POST site,
-          // so it takes the same `cancelled` outcome rather than bucketing every
-          // in-flight entry of a "restart all" under `Failed:`.
-        if (isAbortError(error)) {
-          appRegistry.updateApp(address, entry.leaseUuid, { connectionStale: true, readinessStale: true });
-          updateProgress('failed', 'Cancelled while waiting for the app to come back up');
-            return { name, outcome: 'cancelled' as const };
-          }
-          // Same silence-is-not-a-verdict rule as the single-restart wait catch,
-          // and it bites harder here: N waits share one budget. The BUCKET has to
-          // follow the observation too — bucketing silence under `Failed:` printed
-          // "All restarts failed" for a batch fred never ruled on.
-          const observation = provisionObservationFromWaitError(error);
-          appRegistry.updateApp(address, entry.leaseUuid, {
-            ...(observation !== undefined && { provisionState: observation }),
-            ...(observation === 'failed' && settledReadinessPatch(appRegistry.getAppByLease(address, entry.leaseUuid))),
-            ...(observation !== 'failed' && { connectionStale: true, readinessStale: true }),
-          });
-          if (observation !== 'failed') {
-            updateProgress('unconfirmed', `Restart not confirmed for "${name}". Use app_status("${name}") to check.`);
-            return { name, outcome: 'unconfirmed' as const, detail: `no verdict from the provider — check app_status("${name}")` };
-          }
-          const detail = sanitizeForDisplay(error instanceof Error ? error.message : 'Unknown error', FAILURE_DETAIL_CHARS);
-          updateProgress('failed', `Restart failed for "${name}": ${detail}`);
-          return null;
-        }
+        return { name, outcome: execution.outcome, detail: execution.result.error };
       },
     });
 
@@ -1907,7 +1572,7 @@ export async function executeUpdateApp(
   if (!appRegistry) return { success: false, error: 'App registry not available' };
 
   const retryApp = typeof args.app_name === 'string' ? appRegistry.findApp(address, args.app_name) : null;
-  const pending = retryApp?.providerUrl && fredCompatibilityForProvider(retryApp.providerUrl) === 'pr240'
+  const pending = retryApp?.providerUrl
     ? getPendingMaintenanceOperation(address, retryApp.providerUrl, retryApp.leaseUuid, options.authorization?.chainId)
     : undefined;
   if (pending) {
@@ -1938,11 +1603,11 @@ export async function executeUpdateApp(
       ...(recovery.attachmentUnused && { _maintenanceAttachmentUnused: true }),
     }, `Recover the pending update of "${retryApp!.name}" with the original command key and exact payload?${recovery.attachmentUnused ? ` ${MAINTENANCE_ATTACHMENT_UNUSED_MESSAGE}` : ''}`);
   }
-  const previousOperation = retryApp?.providerUrl && fredCompatibilityForProvider(retryApp.providerUrl) === 'pr240'
+  const previousOperation = retryApp?.providerUrl
     ? getSettledMaintenanceOperation(address, retryApp.providerUrl, retryApp.leaseUuid, options.authorization?.chainId)
     : undefined;
   if (previousOperation) releaseSettledMaintenanceCompletion(previousOperation);
-  const recoveryIntent = retryApp?.providerUrl && fredCompatibilityForProvider(retryApp.providerUrl) === 'pr240'
+  const recoveryIntent = retryApp?.providerUrl
     ? getMaintenanceRecoveryIntent({ address, providerUrl: retryApp.providerUrl, leaseUuid: retryApp.leaseUuid, chainId: options.authorization?.chainId }) : undefined;
   if (recoveryIntent && !previousOperation) {
     return { success: false, error: missingMaintenancePlanningMessage(retryApp!.name) };
@@ -2088,30 +1753,26 @@ export async function executeUpdateApp(
   }
 
   payload = await buildPayloadFromManifest(new TextDecoder().decode(payload.bytes));
-  const manifestError = await validateManifestForProvider(new TextDecoder().decode(payload.bytes), app.providerUrl);
+  const manifestError = await validateManifestForProvider(new TextDecoder().decode(payload.bytes));
   if (manifestError) return { success: false, error: manifestError };
 
-  let idempotencyKey: string | undefined;
-  if (fredCompatibilityForProvider(app.providerUrl) === 'pr240') {
-    const current = getPendingMaintenanceOperation(address, app.providerUrl, app.leaseUuid, options.authorization?.chainId);
-    if (current) {
-      await markMaintenanceRecoveryAdvised(current, options.onMaintenanceRecoveryAdvice);
-      return { success: false, error: `${current.operation === 'update' ? 'An update' : 'A restart'} of "${app.name}" became unresolved while planning. Recover that saved ${current.operation} before starting another command.` };
-    }
-    const settled = getSettledMaintenanceOperation(address, app.providerUrl, app.leaseUuid, options.authorization?.chainId);
-    if (settled?.idempotencyKey !== previousOperation?.idempotencyKey) {
-      return { success: false, error: `The previous maintenance operation of "${app.name}" changed while planning. No new command was planned. Check app_status and app_releases before deciding whether another operation is needed.` };
-    }
-    if (!canPlanMaintenanceCompletions({ address, chainId: options.authorization?.chainId ?? runtimeConfig.PUBLIC_CHAIN_ID }, 1)) {
-      return { success: false, error: MAINTENANCE_CAPACITY_MESSAGE };
-    }
-    idempotencyKey = createMaintenanceIdempotencyKey();
+  const current = getPendingMaintenanceOperation(address, app.providerUrl, app.leaseUuid, options.authorization?.chainId);
+  if (current) {
+    await markMaintenanceRecoveryAdvised(current, options.onMaintenanceRecoveryAdvice);
+    return { success: false, error: `${current.operation === 'update' ? 'An update' : 'A restart'} of "${app.name}" became unresolved while planning. Recover that saved ${current.operation} before starting another command.` };
+  }
+  const settled = getSettledMaintenanceOperation(address, app.providerUrl, app.leaseUuid, options.authorization?.chainId);
+  if (settled?.idempotencyKey !== previousOperation?.idempotencyKey) {
+    return { success: false, error: `The previous maintenance operation of "${app.name}" changed while planning. No new command was planned. Check app_status and app_releases before deciding whether another operation is needed.` };
+  }
+  if (!canPlanMaintenanceCompletions({ address, chainId: options.authorization?.chainId ?? runtimeConfig.PUBLIC_CHAIN_ID }, 1)) {
+    return { success: false, error: MAINTENANCE_CAPACITY_MESSAGE };
   }
   return transactionConfirmation('update_app', {
     app_name: app.name,
     leaseUuid: app.leaseUuid,
     providerUrl: app.providerUrl,
-    ...(idempotencyKey ? { idempotencyKey } : {}),
+    idempotencyKey: createMaintenanceIdempotencyKey(),
     ...(previousOperation ? { previousOperationKey: previousOperation.idempotencyKey } : {}),
     ...(recoveryIntent && args.new_command === true ? { recoveryIntentKey: recoveryIntent.idempotencyKey } : {}),
     ...(typeof args._generatedManifest === 'string' ? { _generatedManifest: args._generatedManifest } : {}),
@@ -2120,35 +1781,6 @@ export async function executeUpdateApp(
       ? `Update stack "${app.name}" with ${stackServiceCount} services (new manifest)?`
       : `Update app "${app.name}" with ${args._generatedManifest ? `image ${args.image}` : 'new manifest'}?`) +
       (args.new_command === true && previousOperation ? ' This starts a NEW command after the previous settled operation.' : ''));
-}
-
-/**
- * Fred failure reasons a freshly-attempted update can legitimately be blamed
- * for. Used ONLY as a negative filter in the rollback gate: a reason we
- * recognize that is NOT in here means the update applied and the app failed
- * afterwards for an unrelated cause (`ContainerExited` lands on the very same
- * provision record).
- *
- * The direction is load-bearing: a reason from a newer fred is in neither this
- * set nor `isKnownFailureReason`, so it falls THROUGH to the conservative
- * rollback branch. `ImagePullFailed` must stay in — `doUpdate`'s preflight
- * authors it, so a gate written as `reason === 'UpdateFailed'` would misread a
- * preflight failure as a post-update crash.
- */
-const UPDATE_ATTRIBUTABLE_REASONS: ReadonlySet<string> = new Set([
-  'UpdateFailed',
-  'ImagePullFailed',
-  'Internal',
-  'Unknown',
-]);
-
-/** Legacy requests also remain uncertain after a transport failure or 5xx. */
-function isIndeterminateMaintenanceError(error: unknown): boolean {
-  const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
-  return code === ManifestMCPErrorCode.UPDATE_INDETERMINATE
-    || code === ManifestMCPErrorCode.RESTART_INDETERMINATE
-    || code === ManifestMCPErrorCode.MAINTENANCE_REQUEST_FAILED
-    || (ProviderApiError.isProviderApiError(error) && (error.status === 0 || error.status >= 500));
 }
 
 /**
@@ -2163,8 +1795,7 @@ export async function executeConfirmedUpdateApp(
   const parsed = parseTransactionPlan('update_app', args);
   if (!parsed.success) return parsed;
   const plan = parsed.data;
-  const { address, appRegistry, signing, signal } = options;
-  const onProgress = createProgressReporter(options.onProgress);
+  const { address, appRegistry, signing } = options;
   if (!address) return { success: false, error: 'Wallet not connected' };
   if (!appRegistry) return { success: false, error: 'App registry not available' };
   if (!signing) return { success: false, error: 'Wallet does not support message signing' };
@@ -2181,284 +1812,15 @@ export async function executeConfirmedUpdateApp(
 
   if (!payload) return { success: false, error: 'Payload missing' };
 
-  if (fredCompatibilityForProvider(plan.providerUrl) === 'pr240') {
-    const result = (await executeMaintenance({
-      ...plan, operation: 'update', manifest: new TextDecoder().decode(payload.bytes),
-      expectPending: plan._maintenanceRetry || plan.expectPending,
-    }, { ...options, clientManager })).result;
-    if (!plan._maintenanceAttachmentUnused) return result;
-    if (!result.success) return { ...result, error: `${result.error ? `${finishDisplaySentence(result.error)} ` : ''}The attached file was not used.` };
-    const data = result.data && typeof result.data === 'object' ? result.data as Record<string, unknown> : {};
-    return { success: true, data: { ...data, attachmentUnused: true,
-      message: `${typeof data.message === 'string' ? data.message : ''} ${MAINTENANCE_ATTACHMENT_UNUSED_MESSAGE}`.trim() } };
-  }
-
-  const name = plan.app_name;
-  const leaseUuid = plan.leaseUuid;
-  const providerUrl = plan.providerUrl;
-
-  onProgress?.({ phase: 'updating', detail: 'Updating app with new manifest...', operation: 'update' });
-
-  // Still needed for the post-wait /provision read below; the update POST and
-  // the readiness wait mint their own through ctx.providerAuth.
-  const refreshAuthToken = () => signing.authTokens.getAuthToken(asLeaseUuid(leaseUuid));
-
-  const ctx = await buildBarneyCtx(clientManager, signing, { events: browserEventTransport });
-
-  // `payload.bytes` is already the FINAL upload body — executeUpdateApp merged
-  // the stored manifest in at plan time. `existingManifest` is therefore
-  // deliberately NOT passed on: a second merge would re-inject deleted fields.
-  const manifestJson = new TextDecoder().decode(payload.bytes);
-
-  options.assertAuthorization?.();
-  try {
-    // `pollOptions: false` + `providerUrl` are both mandatory — see the JSDoc
-    // on executeRestartApp. Never wrapped in a caller-side sign-lock.
-    await updateApp(
-      ctx,
-      { address, leaseUuid, manifest: manifestJson },
-      { pollOptions: false, providerUrl, signal }
-    );
-  } catch (error) {
-    logError('compositeTransactions.executeConfirmedUpdateApp', error);
-    if (ProviderApiError.isProviderApiError(error) && error.status === 409) {
-      onProgress?.({ phase: 'failed', detail: 'Update request conflicted', operation: 'update' });
-      return { success: false, error: `Cannot update "${name}": the provider reports conflicting work or an invalid state. Check app_status and app_releases before another command.` };
-    }
-    if (isIndeterminateMaintenanceError(error)) {
-      appRegistry.updateApp(address, leaseUuid, { connectionStale: true, readinessStale: true });
-      onProgress?.({ phase: 'failed', detail: 'Update outcome unknown', operation: 'update' });
-      return {
-        success: false,
-        error: `The update to "${name}" may or may not have been applied. ` +
-          `Check app_status("${name}") and app_releases("${name}") before deliberately submitting another command. ` +
-          'This provider has no command deduplication; do not automatically replay the request or stop/redeploy. The stored version is still the previous one.',
-      };
-    }
-    if (isAbortError(error)) {
-      onProgress?.({ phase: 'failed', detail: 'Update cancelled', operation: 'update' });
-      // No observation: the provider was never asked.
-      return {
-        success: false,
-        error: `Update of "${name}" was cancelled before the provider was asked; the app is unchanged.`,
-      };
-    }
-    // SDK validation failures precede HTTP. Rebuild the complete validation
-    // list for the reviewed bytes; other SDK/provider failures remain bounded.
-    const validationError = error instanceof ManifestMCPError && error.code === ManifestMCPErrorCode.INVALID_CONFIG
-      ? await validateManifestForProvider(manifestJson, providerUrl) : null;
-    const errorMsg = validationError ?? sanitizeForDisplay(error instanceof Error ? error.message : 'Unknown error', FAILURE_DETAIL_CHARS);
-    onProgress?.({ phase: 'failed', detail: `Update failed: ${errorMsg}`, operation: 'update' });
-    // A request error alone supplies no observation of workload health.
-    return { success: false, error: `Update failed: ${errorMsg}` };
-  }
-
-  // Snapshot existing app state before overwriting — needed for rollback detection.
-  const existingApp = appRegistry.getAppByLease(address, leaseUuid);
-  const previousUrl = existingApp ? resolveAppEndpoint(existingApp) : undefined;
-  const previousManifest = existingApp?.manifest;
-
-  // Update registry with new manifest content (secrets stripped)
-  appRegistry.updateApp(address, leaseUuid, { manifest: sanitizeManifestForStorage(manifestJson) });
-
-  // Poll for readiness. ENG-312 Phase 6: SDK waitForLeaseStatus with a browser
-  // EventTransport (WS live-status, poll fallback). It mints its own per-poll
-  // ADR-036 status token via ctx.providerAuth — never wrap in a caller-side sign-lock.
-  onProgress?.({ phase: 'provisioning', detail: 'Waiting for app to come back up...', operation: 'update' });
-
-  try {
-    const fredStatus = await waitForLeaseStatus(ctx, asLeaseUuid(leaseUuid), {
-      timeout: AI_LEASE_WAIT_TIMEOUT_MS,
-      intervalMs: FRED_POLL_INTERVAL_MS,
-      signal,
-      onStatus: (status) => {
-        onProgress?.({
-          phase: 'provisioning',
-          detail: status.phase || 'Waiting for update...',
-          fredStatus: status,
-          operation: 'update',
-        });
-      },
-    });
-
-    if (!isLeaseFailureTerminal(fredStatus)) {
-      // Rollback detection: a non-failure terminal wait is NOT proof the update
-      // took. Fred settles the rollback before emitting the terminal WS event,
-      // so /provision is authoritative here once SETTLED. Wire shapes, off fred
-      // v0.13.0 (`internal/backend/shared/leasesm/lease_sm.go` entry actions +
-      // `internal/api/handlers.go` LeaseProvisionResponse):
-      //   - Update OK:       {status:'ready',  fail_count:N}                    reason+message CLEARED
-      //   - Rollback OK:     {status:'ready',  fail_count:N+1, reason:'UpdateFailed',
-      //                       message:'update failed; rolled back to previous version'}
-      //   - Rollback failed: {status:'failed', reason:'UpdateFailed', message:'update failed; rollback failed'}
-      //   - Image-pull preflight: {status:'failed', reason:'ImagePullFailed', message:'image pull failed'}
-      // `last_error` is in NONE of them — the field was deleted from the
-      // response struct, so a `if (provision.last_error)` gate is permanently
-      // false. `describeFredFailure` reads either era.
-      try {
-        const provisionToken = await refreshAuthToken();
-        const provision = await getLeaseProvision(providerUrl, leaseUuid, provisionToken);
-        // PRECONDITION: only a SETTLED provision carries a verdict about THIS
-        // update. `applyReplaceEntry` (lease_sm.go) writes Status when entering
-        // Updating without clearing a retained prior Reason/Message, so a
-        // mid-update read answers {status:'updating', reason:'UpdateFailed'} —
-        // the PREVIOUS update's verdict. Reachable: on a degraded provider
-        // `omitempty` drops provision_status and the SDK's classifyTerminal
-        // skips its provision checks when it is undefined, so the wait resolves
-        // "success" mid-update. Provider JSON is type-asserted rather than
-        // validated, so `isUnsettledProvisionStatus` re-checks absent/empty at
-        // runtime. It is the SAME predicate `executeAppStatus`'s no-retract guard
-        // uses (provisionStatus.ts), so the two files cannot disagree on `failing`.
-        const settled = !isUnsettledProvisionStatus(provision.status);
-        if (settled && describeFredFailure(provision)) {
-          // A failure signal is a sound update-verdict ONLY here, and only on
-          // three fred facts: a successful replace clears reason/message
-          // atomically with the Ready flip; fred writes Status=Updating BEFORE
-          // acking POST /update, so this cannot be a stale pre-update 'ready';
-          // and the `settled` gate rules out the mid-replace window. Do NOT copy
-          // this gate onto a surface inspecting an arbitrary lease at an
-          // arbitrary time — fred RETAINS reason on a healthy rolled-back lease.
-          //
-          // Residual false positive: the container dies right after a SUCCESSFUL
-          // update, stamping an unrelated reason. Filtered negatively — see
-          // UPDATE_ATTRIBUTABLE_REASONS.
-          const reason = provision.reason;
-          const appliedThenFailed =
-            reason !== undefined &&
-            isKnownFailureReason(reason) &&
-            !UPDATE_ATTRIBUTABLE_REASONS.has(reason);
-
-          if (appliedThenFailed) {
-            // Provider verdict: the workload it is running has failed.
-            appRegistry.updateApp(address, leaseUuid, {
-              provisionState: 'failed', ...settledReadinessPatch(appRegistry.getAppByLease(address, leaseUuid)),
-            });
-            onProgress?.({ phase: 'failed', detail: 'Update applied, app has since failed.', operation: 'update' });
-            return {
-              success: false,
-              error:
-                `The update applied but "${name}" has since failed: ` +
-                `${finishDisplaySentence(failureText(provision, 'no detail reported'))} ` +
-                `Use app_status("${name}") to check.`,
-            };
-          }
-
-          // ImagePullFailed is authored by doUpdate's PREFLIGHT (fred
-          // internal/backend/docker/restart_update.go): PullImage fails before
-          // doReplaceContainers, so no container was touched and there was no
-          // rollback to succeed or fail. Saying "rollback failed" would assert a
-          // mechanism that never ran, on the commonest update failure there is.
-          const preflight = reason === 'ImagePullFailed';
-          const rollbackOk = provision.status === 'ready';
-          appRegistry.updateApp(address, leaseUuid, {
-            // Relay fred's own `provision.status`: `ready` (rollback landed) is
-            // a confirmation, anything else is fred's failure verdict —
-            // including a preflight ImagePullFailed, where the old containers
-            // are still up but the desired state was never achieved. The
-            // registry mirrors fred; the chat COPY is what bends to match.
-            provisionState: rollbackOk ? 'confirmed' : 'failed',
-            ...settledReadinessPatch(appRegistry.getAppByLease(address, leaseUuid)),
-            // Unknown original configuration stays unknown after a failed
-            // replacement; the attempted manifest cannot supply its defaults.
-            manifest: previousManifest,
-          });
-          onProgress?.({
-            phase: 'failed',
-            detail: preflight
-              ? 'Update failed: the image could not be pulled — nothing was changed.'
-              : rollbackOk
-                ? 'Update failed, previous version restored.'
-                : 'Update failed and rollback failed.',
-            operation: 'update',
-          });
-          const detail = finishDisplaySentence(failureText(provision, 'no detail reported'));
-          // Curated per-reason guidance through barney's remapper — never the
-          // SDK's `guidanceFor` directly: `Unknown`'s SDK sentence says
-          // `get_logs({ lease_uuid })`, a call shape barney's
-          // `get_logs(app_name)` rejects (see failureGuidance.ts). Appended on
-          // EVERY arm because ImagePullFailed's line is the only actionable one
-          // for the preflight branch; absent for an unknown reason.
-          const nextStep = nextStepFor(reason, name);
-          return {
-            success: false,
-            // The preflight copy must not claim what is serving — the registry
-            // records fred's `failed` verdict — so it leads with the failure and
-            // keeps "nothing was changed" as blast-radius reassurance only.
-            error: [
-              preflight
-                ? 'Update failed: the image could not be pulled, so the new version was never applied and nothing was changed on the provider.'
-                : rollbackOk
-                  ? 'Update failed, previous version restored.'
-                  : 'Update failed and rollback failed.',
-              detail,
-              !preflight && !rollbackOk ? `Use app_status("${name}") to check.` : undefined,
-              nextStep,
-            ].filter(Boolean).join(' '),
-          };
-        }
-      } catch (error) {
-        // Provision check is best-effort — if it fails, proceed with the success path.
-        logError('compositeTransactions.executeConfirmedUpdateApp.provisionCheck', error);
-      }
-
-      const { url: connectionUrl, connection } = await resolveAppUrl(
-        providerUrl, leaseUuid, fredStatus, address, signing,
-        'compositeTransactions.executeConfirmedUpdateApp'
-      );
-
-      // HTTP FQDNs intentionally omit the port. Prefer every fresh usable URL.
-      const finalUrl = connectionUrl ?? previousUrl;
-
-      // Provider observation: the wait resolved non-terminal and the settled
-      // /provision read above carried no failure signal.
-      appRegistry.updateApp(address, leaseUuid, {
-        provisionState: 'confirmed',
-        ...settledReadinessPatch(appRegistry.getAppByLease(address, leaseUuid)),
-        ...connectionPatch({ url: connectionUrl, connection, connectionStale: !connection }, appRegistry.getAppByLease(address, leaseUuid)),
-      });
-      onProgress?.({ phase: 'ready', operation: 'update' });
-
-      return {
-        success: true,
-        data: {
-          message: `App "${name}" has been updated.`,
-          name,
-          url: finalUrl,
-          status: 'running',
-        },
-      };
-    }
-
-    // Non-active terminal state or failed provision — the provider gave a verdict.
-    appRegistry.updateApp(address, leaseUuid, {
-      provisionState: 'failed', ...settledReadinessPatch(appRegistry.getAppByLease(address, leaseUuid)),
-    });
-    onProgress?.({ phase: 'failed', detail: failureText(fredStatus, 'Update failed'), operation: 'update' });
-    return { success: false, error: `Update failed: ${failureText(fredStatus, 'App did not come back up')}` };
-  } catch (error) {
-    logError('compositeTransactions.executeConfirmedUpdateApp.polling', error);
-    // Same rule as the restart wait catch. Note the asymmetry with the branches
-    // ABOVE, which do write `'failed'`: those ran on a resolved status or a
-    // settled /provision read — fred actually answered. Only this catch is the
-    // no-answer case, and the copy tracks the observation.
-    const observation = provisionObservationFromWaitError(error);
-    if (isAbortError(error)) {
-      appRegistry.updateApp(address, leaseUuid, { connectionStale: true, readinessStale: true });
-    } else {
-      appRegistry.updateApp(address, leaseUuid, {
-        ...(observation !== undefined && { provisionState: observation }),
-        ...(observation === 'failed' && settledReadinessPatch(appRegistry.getAppByLease(address, leaseUuid))),
-        ...(observation !== 'failed' && { connectionStale: true, readinessStale: true }),
-      });
-    }
-    if (observation === 'failed') {
-      const detail = sanitizeForDisplay(error instanceof Error ? error.message : 'App did not come back up', FAILURE_DETAIL_CHARS);
-      onProgress?.({ phase: 'failed', detail, operation: 'update' });
-      return { success: false, error: `Update failed: ${detail}` };
-    }
-    onProgress?.({ phase: 'failed', detail: 'Update not confirmed', operation: 'update' });
-    return { success: false, error: `Update may still be in progress. Use app_status("${name}") to check.` };
-  }
+  const result = (await executeMaintenance({
+    ...plan, operation: 'update', manifest: new TextDecoder().decode(payload.bytes),
+    expectPending: plan._maintenanceRetry || plan.expectPending,
+  }, { ...options, clientManager })).result;
+  if (!plan._maintenanceAttachmentUnused) return result;
+  if (!result.success) return { ...result, error: `${result.error ? `${finishDisplaySentence(result.error)} ` : ''}The attached file was not used.` };
+  const data = result.data && typeof result.data === 'object' ? result.data as Record<string, unknown> : {};
+  return { success: true, data: { ...data, attachmentUnused: true,
+    message: `${typeof data.message === 'string' ? data.message : ''} ${MAINTENANCE_ATTACHMENT_UNUSED_MESSAGE}`.trim() } };
 }
 
 // ============================================================================
@@ -2526,7 +1888,7 @@ export async function executeSetCustomDomain(
     return { success: false, error: `No lease items found for "${appName}". The lease may have been closed.` };
   }
 
-  let serviceName = '';
+  let serviceName: string;
   const namedItems = leaseItems.filter(i => i.serviceName !== '');
   const unnamedItems = leaseItems.filter(i => i.serviceName === '');
 

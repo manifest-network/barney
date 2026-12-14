@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "engines": {
-    "node": ">=22.19.0"
+    "node": ">=24.0.0"
   },
   "scripts": {
     "dev": "node --env-file-if-exists=.env.local server/dev.mjs",
@@ -21,64 +21,66 @@
   },
   "overrides": {
     "@react-native-async-storage/async-storage": {
-      "react-native": "npm:react-native-web@0.21.2"
+      "react-native": "npm:react-native-web@0.22.0"
     },
     "axios": "$axios",
-    "jayson": "5.0.0",
+    "css-what": "8.1.0",
+    "i18next": "26.7.2",
+    "jayson": "5.1.0",
     "postcss": "$postcss",
     "protobufjs": "7.6.6",
     "uuid": "11.1.1",
-    "ws@^7": "7.5.13",
-    "ws@^8": "8.22.0"
+    "ws@^7": "7.5.14",
+    "ws@^8": "8.23.1"
   },
   "dependencies": {
-    "@chain-registry/types": "0.50.297",
+    "@chain-registry/types": "0.50.451",
     "@cosmjs/proto-signing": "0.32.4",
     "@cosmjs/stargate": "npm:@manifest-network/stargate@0.32.4-ll.5",
-    "@cosmos-kit/react": "2.22.3",
+    "@cosmos-kit/react": "2.24.2",
     "@cosmos-kit/web3auth": "npm:@manifest-network/web3auth@2.16.6-ll.1",
-    "@interchain-ui/react": "1.26.3",
-    "@manifest-network/manifest-sdk": "0.24.0",
-    "@manifest-network/manifestjs": "4.0.0",
-    "axios": "1.20.0",
+    "@interchain-ui/react": "1.26.4",
+    "@manifest-network/manifest-sdk": "0.26.0",
+    "@manifest-network/manifestjs": "5.0.0",
+    "axios": "1.22.0",
     "clsx": "2.1.1",
-    "focus-trap-react": "12.0.0",
+    "focus-trap-react": "12.0.4",
     "ipaddr.js": "2.5.0",
-    "lucide-react": "0.563.0",
+    "lucide-react": "1.91.0",
     "next-themes": "0.4.6",
-    "react": "19.2.3",
-    "react-dom": "19.2.3",
-    "tldts": "7.0.30",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tldts": "7.6.8",
     "zod": "4.6.7",
-    "zustand": "5.0.11"
+    "zustand": "5.1.0"
   },
   "optionalDependencies": {
     "@react-native-async-storage/async-storage": "1.24.0",
     "ox": "0.11.3",
-    "react-native": "npm:react-native-web@0.21.2",
+    "react-native": "npm:react-native-web@0.22.0",
     "utf-8-validate": "5.0.10"
   },
   "devDependencies": {
-    "@eslint/js": "9.39.2",
-    "@rsbuild/core": "1.7.6",
+    "@eslint/js": "10.0.1",
+    "@rsbuild/core": "2.3.10",
     "@rsbuild/plugin-node-polyfill": "1.4.6",
-    "@rsbuild/plugin-react": "1.4.6",
-    "@tailwindcss/postcss": "4.1.18",
-    "@types/node": "22.19.7",
-    "@types/react": "19.3.0",
+    "@rsbuild/plugin-react": "2.1.1",
+    "@tailwindcss/postcss": "4.3.5",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "@vitest/coverage-v8": "4.1.12",
-    "eslint": "9.39.2",
-    "eslint-plugin-react-hooks": "7.0.1",
-    "eslint-plugin-react-refresh": "0.4.26",
-    "globals": "17.0.0",
+    "@vitest/coverage-v8": "5.1.2",
+    "eslint": "10.17.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "eslint-plugin-react-refresh": "0.5.8",
+    "globals": "17.15.0",
     "happy-dom": "21.0.4",
     "patch-package": "8.0.1",
-    "postcss": "8.5.28",
-    "tailwindcss": "4.1.18",
+    "postcss": "8.5.35",
+    "tailwindcss": "4.3.5",
     "typescript": "5.9.3",
-    "typescript-eslint": "8.53.1",
-    "vite": "7.3.7",
-    "vitest": "4.1.12"
+    "typescript-eslint": "8.76.0",
+    "vite": "8.4.3",
+    "vitest": "5.1.2"
   }
 }

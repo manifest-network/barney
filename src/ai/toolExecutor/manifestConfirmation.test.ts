@@ -12,7 +12,6 @@ import { getReadClient } from '../../api/readClient';
 import { getProviders } from '../../api/sku';
 import { MANIFEST_NOTICE_KEY } from '../../config/constants';
 import { buildExampleManifest, EXAMPLE_APPS, findExampleByAppName } from '../../config/exampleApps';
-import { fredCompatibilityForProvider } from '../../config/fredCompatibility';
 import type { AppEntry } from '../../registry/appRegistry';
 import {
   executeConfirmedDeployApp, executeConfirmedUpdateApp, executeDeployApp, executeUpdateApp,
@@ -45,7 +44,7 @@ vi.mock('./deployUrl', async (original) => ({
 
 const ADDRESS = 'manifest1tenant';
 const DEV = 'https://s049-u002.manifest0.net/api/fred';
-const LEGACY = 'https://provider.example.com';
+const OTHER_PROVIDER = 'https://provider.example.com';
 const chain = {} as CosmosClientManager;
 const histories = new Map<string, FredLeaseReleases>();
 
@@ -99,11 +98,10 @@ beforeEach(() => {
   vi.mocked(getLeaseProvision).mockResolvedValue({ status: 'ready', fail_count: 0 });
   vi.mocked(getLeaseReleases).mockImplementation(async (_provider, leaseUuid) => histories.get(leaseUuid)!);
   vi.mocked(resolveAppUrl).mockResolvedValue({ url: 'https://app.example.com' });
-  vi.mocked(deployManifest).mockImplementation(async (ctx, spec, callOptions) => {
+  vi.mocked(deployManifest).mockImplementation(async (_ctx, spec, callOptions) => {
     const providerUrl = (await getProviders())[0].apiUrl;
-    const preview = await buildManifestPreview({ manifest: spec.manifest }, fredCompatibilityForProvider(providerUrl));
+    const preview = await buildManifestPreview({ manifest: spec.manifest });
     expect(preview.validation).toMatchObject({ valid: true });
-    expect(ctx.fredCompatibility).toBeDefined();
     const leaseUuid = crypto.randomUUID();
     await callOptions?.onLeaseCreated?.(leaseUuid, providerUrl);
     return { lease_uuid: leaseUuid, provider_url: providerUrl, state: LeaseState.LEASE_STATE_ACTIVE } as never;
@@ -112,7 +110,7 @@ beforeEach(() => {
 
 afterEach(() => vi.restoreAllMocks());
 
-describe.each([DEV, LEGACY])('manifest confirmation on %s', (providerUrl) => {
+describe.each([DEV, OTHER_PROVIDER])('manifest confirmation on %s', (providerUrl) => {
   it('sends the merged approved update even when confirmation retains the original attachment', async () => {
     const previous = {
       image: 'nginx:1.27', env: { MODE: 'production' }, ports: { '80/tcp': {} },
@@ -144,10 +142,8 @@ describe.each([DEV, LEGACY])('manifest confirmation on %s', (providerUrl) => {
     expect(JSON.parse(options.appRegistry!.getAppByLease(ADDRESS, app.leaseUuid)!.manifest!))
       .toEqual({ ...previous, image: 'nginx:1.28' });
 
-    if (providerUrl === DEV) {
-      const key = new Headers(vi.mocked(providerFetch).mock.calls[0][1]?.headers).get('Idempotency-Key');
-      expect(key).toBe(plan.pendingAction!.args.idempotencyKey);
-    }
+    const key = new Headers(vi.mocked(providerFetch).mock.calls[0][1]?.headers).get('Idempotency-Key');
+    expect(key).toBe(plan.pendingAction!.args.idempotencyKey);
   });
 
   it.each(EXAMPLE_APPS.filter((example) => example.notice))('deploys $label without uploading its display notice', async (example) => {
@@ -347,23 +343,23 @@ it.each(['memory', 'history'] as const)('recovers exact bytes from %s even when 
   expect(new Headers(recoveredRequest.headers).get('Idempotency-Key')).toBe(new Headers(firstRequest.headers).get('Idempotency-Key'));
 });
 
-it('preserves the complete legacy SDK validation list for edits made at confirmation', async () => {
-  const app: AppEntry = { name: 'web', leaseUuid: crypto.randomUUID(), providerUrl: LEGACY,
+it('preserves the complete SDK validation list for edits made at confirmation', async () => {
+  const app: AppEntry = { name: 'web', leaseUuid: crypto.randomUUID(), providerUrl: OTHER_PROVIDER,
     providerUuid: 'provider', size: 'small', createdAt: 0, status: 'running', chainState: 'active', provisionState: 'confirmed', manifest: '{"image":"nginx"}' };
-  const options = optionsFor(LEGACY, [app]);
+  const options = optionsFor(OTHER_PROVIDER, [app]);
   const plan = await executeUpdateApp({ app_name: app.name, image: 'nginx' }, options);
   expect(plan.requiresConfirmation, plan.error).toBe(true);
   const invalid = JSON.stringify({ services: Object.fromEntries(Array.from({ length: 12 }, (_, index) => [
     `web${index}`, { image: 123 },
   ])) });
-  const detail = await validateManifestForProvider(invalid, LEGACY);
+  const detail = await validateManifestForProvider(invalid);
   expect(detail!.length).toBeGreaterThan(256);
   const result = await executeConfirmedUpdateApp({ ...plan.pendingAction!.args, _generatedManifest: invalid }, chain, options);
-  expect(result.error).toBe(`Update failed: ${detail}`);
+  expect(result.error).toBe(`Update could not be prepared: ${detail}`);
   expect(providerFetch).not.toHaveBeenCalled();
 });
 
-it.each([DEV, LEGACY])('sanitizes validation at both planning and confirmation on %s', async (providerUrl) => {
+it.each([DEV, OTHER_PROVIDER])('sanitizes validation at both planning and confirmation on %s', async (providerUrl) => {
   const app: AppEntry = { name: 'web', leaseUuid: crypto.randomUUID(), providerUrl,
     providerUuid: 'provider', size: 'small', createdAt: 0, status: 'running', chainState: 'active', provisionState: 'confirmed', manifest: '{"image":"nginx"}' };
   const options = optionsFor(providerUrl, [app]);

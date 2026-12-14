@@ -17,9 +17,9 @@ import { MatrixRain } from './components/ui/MatrixRain';
 import { logError } from './utils/errors';
 
 // Web3Auth configuration
-const WEB3AUTH_CLIENT_ID = runtimeConfig.PUBLIC_WEB3AUTH_CLIENT_ID;
+const web3AuthClientId = runtimeConfig.PUBLIC_WEB3AUTH_CLIENT_ID;
 
-if (WEB3AUTH_CLIENT_ID === 'YOUR_WEB3AUTH_CLIENT_ID' && import.meta.env.DEV) {
+if (web3AuthClientId === 'YOUR_WEB3AUTH_CLIENT_ID' && import.meta.env.DEV) {
   logError(
     'main.web3auth',
     'Web3Auth client ID is not configured. Social login (Google) will not work. ' +
@@ -32,15 +32,15 @@ const validNetworks = ['sapphire_devnet', 'sapphire_mainnet', 'testnet', 'mainne
 type Web3AuthNetwork = (typeof validNetworks)[number];
 
 const networkEnvValue = runtimeConfig.PUBLIC_WEB3AUTH_NETWORK;
-const WEB3AUTH_NETWORK: Web3AuthNetwork =
+const web3AuthNetwork: Web3AuthNetwork =
   validNetworks.includes(networkEnvValue as Web3AuthNetwork)
     ? (networkEnvValue as Web3AuthNetwork)
     : 'sapphire_devnet';
 
 const web3AuthWallets = makeWeb3AuthWallets({
   client: {
-    clientId: WEB3AUTH_CLIENT_ID,
-    web3AuthNetwork: WEB3AUTH_NETWORK,
+    clientId: web3AuthClientId,
+    web3AuthNetwork,
   },
   // Web3Auth supplies no second approval dialog. Chat mutations are approved
   // by ConfirmationCard and checked again by executeConfirmedTool; account

@@ -178,6 +178,25 @@ describe('dependency compatibility for the Solana JSON-RPC client', () => {
   });
 });
 
+describe('browser overrides for upstream security fixes', () => {
+  it('parses style selectors from the vanilla-extract dependency tree', () => {
+    const uiRequire = createRequire(appRequire.resolve('@interchain-ui/react'));
+    const stylesRequire = createRequire(uiRequire.resolve('@vanilla-extract/css'));
+    const { parse } = stylesRequire('css-what');
+    expect(parse('.button:hover')[0]).toMatchObject([
+      { type: 'attribute', name: 'class', value: 'button' },
+      { type: 'pseudo', name: 'hover' },
+    ]);
+  });
+
+  it('initializes Web3Auth translations with interpolation', async () => {
+    const modalRequire = createRequire(clientRequire.resolve('@web3auth/modal'));
+    const i18n = modalRequire('i18next').createInstance();
+    await i18n.init({ lng: 'en', resources: { en: { translation: { login: 'Log in with {{provider}}' } } } });
+    expect(i18n.t('login', { provider: 'Google' })).toBe('Log in with Google');
+  });
+});
+
 describe('installed Web3Auth signer compatibility', () => {
   it.each([
     ['wallet Amino signer', workerRequire, '@cosmjs/amino'],

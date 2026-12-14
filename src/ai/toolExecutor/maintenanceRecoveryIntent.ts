@@ -112,7 +112,7 @@ export function getMaintenanceRecoveryIntent(scope: RecoveryScope): MaintenanceR
   let intent;
   try { intent = readStored(key); } catch (error) {
     if (error instanceof SessionStorageUnavailable && retained && !suppressed(key, retained.intent.idempotencyKey)) return retained.intent;
-    throw new Error('This tab’s saved recovery intent could not be read or is unreadable. Restore browser storage access before starting another maintenance command.');
+    throw new Error('This tab’s saved recovery intent could not be read or is unreadable. Restore browser storage access before starting another maintenance command.', { cause: error });
   }
   const selected = actionable(key, intent);
   if (!selected) { memory.delete(key); return undefined; }

@@ -8,7 +8,6 @@ import { providerFetch } from '../../api/providerFetchAdapter';
 import * as fred from '../../api/fred';
 import * as operations from './maintenanceOperation';
 import * as queries from './compositeQueries';
-import { buildBarneyCtx } from './capabilityCtx';
 import { resolveExpectedCnameTarget } from '../../utils/connection';
 
 // Keep app_status, its capability context, and protocol parsing real. Only
@@ -17,11 +16,6 @@ vi.mock('../../api/readClient', () => ({ getReadClient: vi.fn() }));
 vi.mock('../../api/providerFetchAdapter', () => ({ providerFetch: vi.fn() }));
 vi.mock('../../api/fred', () => ({ getLeaseProvision: vi.fn(), getLeaseReleases: vi.fn(), getLeaseLogs: vi.fn() }));
 
-const configuration = vi.hoisted(() => ({ compatibility: '' }));
-vi.mock('../../config/runtimeConfig', async (original) => {
-  const actual = await original<typeof import('../../config/runtimeConfig')>();
-  return { ...actual, runtimeConfig: { ...actual.runtimeConfig, get PUBLIC_FRED_COMPATIBILITY() { return configuration.compatibility; } } };
-});
 const address = 'manifest1tenant';
 const app: AppEntry = {
   name: 'my-app', leaseUuid: '550e8400-e29b-41d4-a716-446655440000',
@@ -33,11 +27,9 @@ beforeEach(async () => {
   vi.clearAllMocks();
   await operations.retireAbsentMaintenanceOperation({ address, providerUrl: app.providerUrl, leaseUuid: app.leaseUuid });
   localStorage.clear();
-  configuration.compatibility = '';
 });
 
-async function setup(status: string | undefined = 'ready', accepted?: boolean, badConfig?: string) {
-  configuration.compatibility = badConfig ?? '';
+async function setup(status: string | undefined = 'ready', accepted?: boolean) {
   const lease = vi.fn().mockResolvedValue({ lease: { uuid: app.leaseUuid, state: 2, providerUuid: app.providerUuid, items: [] } });
   const provider = vi.fn().mockResolvedValue({ provider: { apiUrl: app.providerUrl } });
   vi.mocked(getReadClient).mockResolvedValue({ query: { liftedinit: { billing: { v1: { lease } }, sku: { v1: { provider } } } } } as never);
@@ -96,13 +88,12 @@ describe('maintenance status query integration', () => {
     expect(options.appRegistry!.getAppByLease(address, app.leaseUuid)?.readinessStale).toBe(false);
   });
 
-  it.each(['PR240', '{"provider.example":"pr240"}'])('still reads authoritative status with invalid mutation compatibility %s', async (config) => {
-    const { options, queries, lease, providerFetch } = await setup('ready', undefined, config);
+  it('reads authoritative status with the shared provider context', async () => {
+    const { options, queries, lease, providerFetch } = await setup();
     const result = await queries.executeAppStatus({ app_name: app.name }, options);
     expect(result).toMatchObject({ success: true, data: { chainState: 'active', provision_status: 'ready', statusUnavailable: false, status: 'running' } });
     expect(lease).toHaveBeenCalledTimes(1);
     expect(providerFetch).toHaveBeenCalledTimes(2);
-    await expect(buildBarneyCtx(options.clientManager!, options.signing!)).rejects.toThrow('PUBLIC_FRED_COMPATIBILITY');
   });
 
   it.each(['restarting', 'updating', 'provisioning', 'unknown'])('keeps the confirmed app running through both %s observation paths', async (status) => {

@@ -70,8 +70,6 @@ vi.mock('../../api/provider-api', async (importOriginal) => {
 vi.mock('../../api/fred', () => ({
   getLeaseLogs: vi.fn(),
   getLeaseProvision: vi.fn(),
-  restartLease: vi.fn(),
-  updateLease: vi.fn(),
 }));
 // ENG-483: deployManifest + TerminalChainStateError are imported from the SDK
 // deploy facade, so mock there. Spread the original facade; manifest.ts's

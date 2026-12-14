@@ -1,6 +1,15 @@
 #!/bin/sh
 set -e
 
+# The retired selector accepted a global mode or a map keyed by provider URL.
+# Never print the map, as URLs can contain credentials.
+if [ -n "$PUBLIC_FRED_COMPATIBILITY" ] && jq -en '
+  env.PUBLIC_FRED_COMPATIBILITY
+  | test("^\\s*v0\\.13\\s*$") or (fromjson? | objects | any(.[]; . == "v0.13"))
+' >/dev/null; then
+  echo "WARNING: PUBLIC_FRED_COMPATIBILITY requests unsupported Fred v0.13. Upgrade affected providers and remove this variable before restarting or updating apps." >&2
+fi
+
 BARNEY_TRUSTED_PROXY_CIDR="${BARNEY_TRUSTED_PROXY_CIDR:-127.0.0.1/32}"
 MORPHEUS_RELAY_PORT="${MORPHEUS_RELAY_PORT:-8081}"
 export BARNEY_TRUSTED_PROXY_CIDR MORPHEUS_RELAY_PORT
@@ -61,7 +70,6 @@ CONFIG_JSON=$(jq -cn \
   --arg PUBLIC_GAS_PRICE "$PUBLIC_GAS_PRICE" \
   --arg PUBLIC_CHAIN_ID "$PUBLIC_CHAIN_ID" \
   --arg PUBLIC_FAUCET_URL "$PUBLIC_FAUCET_URL" \
-  --arg PUBLIC_FRED_COMPATIBILITY "$PUBLIC_FRED_COMPATIBILITY" \
   --arg PUBLIC_PROVIDER_ALLOWLIST "$PUBLIC_PROVIDER_ALLOWLIST" \
   --arg PUBLIC_AI_STREAM_TIMEOUT_MS "$PUBLIC_AI_STREAM_TIMEOUT_MS" \
   --arg PUBLIC_AI_DEPLOY_PROVISION_TIMEOUT_MS "$PUBLIC_AI_DEPLOY_PROVISION_TIMEOUT_MS" \

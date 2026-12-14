@@ -132,16 +132,20 @@ describe('useAppRecovery', () => {
     expect(getAuthToken).toHaveBeenCalledTimes(2);
   });
 
-  it.each(['restart', 'batch restart', 'update'].flatMap(operation => ['timeout', 'abort'].map(reason => ({ operation, reason }))))('observes a later runtime failure after a legacy $operation wait $reason without retracting readiness first', async ({ operation, reason }) => {
+  it.each(['restart', 'batch restart', 'update'].flatMap(operation => ['timeout', 'abort'].map(reason => ({ operation, reason }))))('observes a later runtime failure after a $operation wait $reason without retracting readiness first', async ({ operation, reason }) => {
     const app = addApp({ provisionState: 'confirmed', url: 'https://app.example.com',
       connection: { host: '', fqdn: 'app.example.com' }, connectionStale: false });
     await render();
     expect(getLeaseStatus).not.toHaveBeenCalled();
-    vi.mocked(restartApp).mockResolvedValue({ lease_uuid: app.leaseUuid, status: 'restarting' });
-    vi.mocked(updateApp).mockResolvedValue({ lease_uuid: app.leaseUuid, status: 'updating' });
+    const idempotencyKey = crypto.randomUUID();
+    vi.mocked(getLeaseReleases).mockResolvedValue({ lease_uuid: app.leaseUuid, tenant: address, provider_uuid: PROVIDER_UUID,
+      releases: [{ version: 1, status: 'active', image: 'nginx', created_at: '2026-09-23' }] });
+    vi.mocked(getLeaseProvision).mockRejectedValue(new Error('Provider unavailable'));
+    vi.mocked(restartApp).mockResolvedValue({ lease_uuid: app.leaseUuid, idempotency_key: idempotencyKey, status: 'restarting' });
+    vi.mocked(updateApp).mockResolvedValue({ lease_uuid: app.leaseUuid, idempotency_key: idempotencyKey, status: 'updating' });
     vi.mocked(waitForLeaseStatus).mockRejectedValue(reason === 'abort'
       ? new DOMException('Wait cancelled after POST', 'AbortError') : new Error('Readiness wait timed out'));
-    const entry = { app_name: app.name, leaseUuid: app.leaseUuid, providerUrl: app.providerUrl };
+    const entry = { idempotencyKey, app_name: app.name, leaseUuid: app.leaseUuid, providerUrl: app.providerUrl };
     const chain = {} as CosmosClientManager;
     const options = { address, clientManager: chain, appRegistry: registry, signing: store.getState().signing!, tiers: [] };
     await act(async () => {
@@ -283,7 +287,7 @@ describe('useAppRecovery', () => {
     expect(getLeaseStatus).toHaveBeenCalledTimes(readsAfterFailure);
   });
 
-  it.each([150, 300, 600].flatMap(failedAfter => ['execution', 'reconciliation'].map(path => ({ failedAfter, path }))))('observes a runtime failure after $failedAfter seconds when pr240 $path settles the command during progress', async ({ failedAfter, path }) => {
+  it.each([150, 300, 600].flatMap(failedAfter => ['execution', 'reconciliation'].map(path => ({ failedAfter, path }))))('observes a runtime failure after $failedAfter seconds when $path settles the command during progress', async ({ failedAfter, path }) => {
     const app = addApp({ provisionState: 'confirmed', readinessStale: true, providerUrl: 'https://s049-u002.manifest0.net/api/fred',
       url: 'https://app.example.com', connection: { host: '', fqdn: 'app.example.com' }, connectionStale: false });
     const history = (failed: boolean) => ({ lease_uuid: app.leaseUuid, tenant: address, provider_uuid: PROVIDER_UUID,
@@ -294,7 +298,8 @@ describe('useAppRecovery', () => {
     const options = { address, clientManager: {} as CosmosClientManager, appRegistry: registry, signing: store.getState().signing!, tiers: [] };
     if (path === 'execution') {
       vi.mocked(getLeaseReleases).mockResolvedValueOnce(history(false));
-      vi.mocked(restartApp).mockResolvedValue({ lease_uuid: app.leaseUuid, status: 'restarting' });
+      const idempotencyKey = crypto.randomUUID();
+      vi.mocked(restartApp).mockResolvedValue({ lease_uuid: app.leaseUuid, idempotency_key: idempotencyKey, status: 'restarting' });
       vi.mocked(waitForLeaseStatus).mockImplementation(async () => {
         // A foreground read can still see the old ready runtime before Fred
         // transitions. Its cleared flag must not suppress our later recheck.
@@ -302,7 +307,7 @@ describe('useAppRecovery', () => {
         throw new Error('Readiness wait timed out');
       });
       expect(await executeMaintenance({ operation: 'restart', app_name: app.name, leaseUuid: app.leaseUuid,
-        providerUrl: app.providerUrl, idempotencyKey: crypto.randomUUID() }, options)).toMatchObject({ outcome: 'failed' });
+        providerUrl: app.providerUrl, idempotencyKey }, options)).toMatchObject({ outcome: 'failed' });
     } else {
       vi.mocked(getLeaseReleases).mockImplementationOnce(async () => {
         registry.updateApp(address, app.leaseUuid, { readinessStale: false });

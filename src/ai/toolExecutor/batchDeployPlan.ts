@@ -542,7 +542,7 @@ export async function planBatchDeploy(
       return { success: false, error };
     }
 
-    const manifestError = await validateManifestForProvider(manifest, provider.apiUrl);
+    const manifestError = await validateManifestForProvider(manifest);
     if (manifestError) {
       const error = `Cannot deploy "${name}": ${manifestError}`;
       if (rejectDraft(draftIndex, error)) continue;

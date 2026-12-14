@@ -1,4 +1,3 @@
-import { fredCompatibilityForProvider } from '../../config/fredCompatibility';
 import type { AppEntry } from '../../registry/appRegistry';
 import { sanitizeForDisplay } from '../../utils/sanitizeText';
 import { getPendingMaintenanceOperation } from './maintenanceOperation';
@@ -11,7 +10,6 @@ export function pendingMaintenanceStopWarning(apps: readonly AppEntry[], address
     if (!app.providerUrl) continue;
     const name = `"${sanitizeForDisplay(app.name)}"`;
     try {
-      if (fredCompatibilityForProvider(app.providerUrl) !== 'pr240') continue;
       if (getPendingMaintenanceOperation(address, app.providerUrl, app.leaseUuid, chainId)) pending.push(name);
     } catch {
       unreadable.push(name);

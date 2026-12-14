@@ -17,11 +17,8 @@ import {
   getLeaseLogs as fredGetLeaseLogs,
   getLeaseProvision as fredGetLeaseProvision,
   getLeaseReleases as fredGetLeaseReleases,
-  restartLease as fredRestartLease,
-  updateLease as fredUpdateLease,
   type FredLeaseLogs,
   type FredLeaseProvision,
-  type FredActionResponse,
   type FredLeaseReleases,
 } from '@manifest-network/manifest-sdk/deploy';
 import { providerFetch } from './providerFetchAdapter';
@@ -59,16 +56,4 @@ export function getLeaseReleases(
   providerApiUrl: string, leaseUuid: string, authToken: string
 ): Promise<FredLeaseReleases> {
   return fredGetLeaseReleases(providerApiUrl, leaseUuid, authToken, providerFetch, ALLOW_LOOPBACK);
-}
-
-export function restartLease(
-  providerApiUrl: string, leaseUuid: string, authToken: string
-): Promise<FredActionResponse> {
-  return fredRestartLease(providerApiUrl, leaseUuid, authToken, providerFetch, ALLOW_LOOPBACK);
-}
-
-export function updateLease(
-  providerApiUrl: string, leaseUuid: string, payload: Uint8Array, authToken: string
-): Promise<FredActionResponse> {
-  return fredUpdateLease(providerApiUrl, leaseUuid, payload, authToken, providerFetch, ALLOW_LOOPBACK);
 }

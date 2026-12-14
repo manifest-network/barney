@@ -142,30 +142,23 @@ export function useAccountSetup({
   clientManagerRef,
 }: UseAccountSetupOptions): AccountSetupState {
   const addressRef = useRef(address);
-  const lastEffectAddressRef = useRef<string | undefined>(undefined);
+  const activeAddress = isWalletConnected && isFaucetEnabled() ? address : undefined;
+  const [setupAddress, setSetupAddress] = useState(activeAddress);
 
   const [setupState, setSetupState] = useState<AccountSetupState>(INITIAL_SETUP_STATE);
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  // Reset before rendering a different wallet's overlay, including on disconnect.
+  if (setupAddress !== activeAddress) {
+    setSetupAddress(activeAddress);
+    setSetupState(INITIAL_SETUP_STATE);
+  }
+
   useEffect(() => {
-    addressRef.current = address;
-
-    if (!isFaucetEnabled() || !isWalletConnected || !address) {
-      lastEffectAddressRef.current = undefined;
-      setSetupState(INITIAL_SETUP_STATE);
-      return;
-    }
-
-    // Only run setup when the address actually changes
-    if (address === lastEffectAddressRef.current) return;
-    lastEffectAddressRef.current = address;
-
-    // Check if setup already completed for this address.
-    // Start with overlay hidden — runSetup will show it only if work is actually needed.
-    const persisted = loadSetupData(address);
-    setSetupState({ isInitialSetup: false, phase: 'checking' });
-
-    const targetAddress = address;
+    addressRef.current = activeAddress;
+    if (!activeAddress) return;
+    const targetAddress = activeAddress;
+    const persisted = loadSetupData(targetAddress);
     const abortController = new AbortController();
     const { signal } = abortController;
 
@@ -409,7 +402,7 @@ export function useAccountSetup({
       if (dismissTimerRef.current !== null) clearTimeout(dismissTimerRef.current);
       abortController.abort();
     };
-  }, [isWalletConnected, address, clientManagerRef]);
+  }, [activeAddress, clientManagerRef]);
 
   return setupState;
 }

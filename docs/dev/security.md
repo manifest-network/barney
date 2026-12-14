@@ -169,20 +169,26 @@ The signature is over a deterministic payload — the provider can verify the us
 
 ## Dependency advisories
 
-The [ENG-832 audit](../audits/eng-832/README.md) records locked-graph findings,
-browser/build/relay reachability, and dependency overrides. The
-[ENG-929 review](../audits/eng-929/README.md) supersedes its residual dispositions
-with a new owner and expiry. Async Storage's React Native peer uses
-React Native Web for this browser application, avoiding the native Metro/image-size
-toolchain. Reassess that override before adding any native application target.
-The Jayson override removes stream-json from the graph; the browser build still
-rejects stream-json imports.
+The [ENG-832 audit](../audits/eng-832/README.md) and [ENG-929 review](../audits/eng-929/README.md)
+record prior findings and the wallet dependency constraints. The SDK 0.26.0
+refresh on 2026-12-14 moved every locked copy of the seven packages in
+Dependabot alerts #21–35 outside the reported affected ranges.
 
-The remaining elliptic advisory is reachable through wallet cryptography and
-requires a coordinated Manifest SDK and Torus migration. Signature compatibility
-tests do not eliminate that upstream risk. The deepmerge advisory has no patched
-release and is limited to Web3Auth, Torus, and style configuration merges. Run full
-and production-only audits after dependency changes and review new findings individually.
+Two new overrides cross the ranges declared by their consumers. Vanilla Extract
+loads `css-what` 8.1.0 for selector parsing and Web3Auth loads `i18next` 26.7.2
+for translations. The installed-consumer tests in
+`src/__tests__/dependencyCompatibility.test.ts` exercise both. The Jayson
+override keeps stream-json out of the graph. Async Storage uses React Native
+Web to avoid installing the native toolchain.
+
+The full and production-only npm audits each report one distinct advisory,
+[GHSA-848j-6mx2-7j84](https://github.com/advisories/GHSA-848j-6mx2-7j84)
+(low). npm counts affected parents separately. The wallet stack still uses
+`elliptic` 6.6.1, which has no published fix. Removal requires a coordinated
+Manifest SDK, CosmJS and wallet migration. The signing tests verify compatibility
+and do not address that risk. GitHub [withdrew the previous deepmerge advisory](https://github.com/advisories/GHSA-gcqx-w48m-w2h4).
+Run full and production-only audits after dependency changes and review new
+findings individually.
 
 ## Reporting vulnerabilities
 

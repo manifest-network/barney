@@ -86,8 +86,8 @@ const BARNEY_NEXT_STEP: Partial<Record<CuratedFailureReason, NextStepBuilder>> =
  * the NORMAL case for a value from a newer fred. Callers must treat that as
  * "omit the next step", never as "reject the reason".
  *
- * Single source of truth for all three next-step sinks: `app_diagnostics`
- * (compositeQueries.ts), `deployError.ts`, and `compositeTransactions.ts`.
+ * Shared by `app_diagnostics` (compositeQueries.ts) and deploy failure
+ * messages (deployError.ts).
  */
 export function nextStepFor(reason: string | undefined, appName: string): string | undefined {
   if (reason === undefined || !isKnownFailureReason(reason)) return undefined;

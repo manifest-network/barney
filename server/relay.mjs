@@ -290,7 +290,7 @@ export async function createRelay(options = {}) {
     readinessInFlight = (async () => {
       const abort = new AbortController();
       const timer = setTimeout(() => abort.abort(), config.upstreamConnectTimeoutMs);
-      let ready = false;
+      let ready;
       try {
         // The model catalog is public. Balance requires the inference API key,
         // so probe both concurrently under one deadline without retaining balances.

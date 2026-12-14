@@ -4,7 +4,7 @@ Barney plans and previews product actions, obtains user confirmation, then calls
 
 ## Transaction inventory (ENG-830)
 
-Reviewed against the pinned `@manifest-network/manifest-sdk` 0.24.0. There are no direct `cosmosTx`, `executeTx`, signing-client, or low-level broadcast calls in Barney product code. `src/build/transactionBoundary.test.ts` guards this boundary.
+Reviewed against the pinned `@manifest-network/manifest-sdk` 0.26.0. There are no direct `cosmosTx`, `executeTx`, signing-client, or low-level broadcast calls in Barney product code. `src/build/transactionBoundary.test.ts` guards this boundary.
 
 | Product action / caller | SDK operation | Approval data | Validation, fees, and cancellation |
 | --- | --- | --- | --- |
@@ -12,8 +12,8 @@ Reviewed against the pinned `@manifest-network/manifest-sdk` 0.24.0. There are n
 | Single and bulk stop (`compositeTransactions.ts`, sidebar request in `stopApp.ts`) | `stopApp` | Explicit app names and lease IDs resolved before approval | At most one transaction per app; `signal`; bulk uses CheckTx and reconciles later |
 | Chat credit funding (`compositeTransactions.ts`) | `fundCredits` | Positive PWR amount and bound wallet address | One transaction; `signal`; no tenant or fee override |
 | First-connect account setup (`useAccountSetup.ts`) | `fundCredits` | Fixed application-policy amount, SDK defaults recipient to signer | One transaction per attempt; setup `signal` on initial call and retry; automatic faucet-enabled onboarding, outside chat consent |
-| Restart (`compositeTransactions.ts`) | `restartApp` | App names, lease IDs, provider URLs | Provider-only operation; `signal` |
-| Update (`compositeTransactions.ts`) | `updateApp` | App, lease/provider, final manifest | Final manifest and encoded request size validated before provider authentication/POST; no chain transaction; `signal`; indeterminate-update/rollback handling retained |
+| Restart (`compositeTransactions.ts`) | `restartApp` | App names, lease IDs, provider URLs, command keys | Provider-only operation; `signal` |
+| Update (`compositeTransactions.ts`) | `updateApp` | App, lease/provider, command key, final manifest | Final manifest and encoded request size validated before provider authentication/POST; no chain transaction; `signal`; indeterminate-update/rollback handling retained |
 | Attach/change/clear domain (`compositeTransactions.ts`) | `setItemCustomDomain` | App/lease, service, previous and requested domain | One transaction; `signal` |
 | Provider/relay authentication (`useManifestMCP.ts`) | `createProviderAuth` / wallet ADR-036 proof | Wallet-bound off-chain authentication | No chain transaction or network fee |
 | `src/api/tx.ts` | None | Shared types and enum re-export | No signer or broadcast implementation |
@@ -38,9 +38,9 @@ Web3Auth's `promptSign` automatically accepts SDK signature requests. It is not 
 
 ## Regression coverage
 
-### Fred PR 240 maintenance (ENG-976)
+### Fred maintenance (ENG-976)
 
-`capabilityCtx.ts` carries an explicit provider compatibility map. For `pr240`,
+Every provider uses the same manifest validation and recovery rules.
 `maintenanceExecution.ts` calls the SDK's `restartApp`/`updateApp` with one UUIDv4
 per logical command and `pollOptions: false`. The SDK owns fresh authentication
 on each invocation and its structured uncertain-request diagnostics. Barney

@@ -22,7 +22,7 @@ For local development or self-hosting, see [Quick start](#quick-start) and [Depl
 
 ## Prerequisites
 
-- Node.js >= 22.19.0
+- Node.js >= 24.0.0
 - npm >= 10
 - A Morpheus API key (for AI features) — request access from [mor.org](https://mor.org)
 - A reachable Manifest Network node (RPC + REST endpoints), or use the public testnet endpoints

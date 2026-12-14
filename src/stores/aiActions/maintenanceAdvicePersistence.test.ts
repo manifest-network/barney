@@ -7,7 +7,6 @@ import { makeRegistry } from '../../ai/toolExecutor/testHelpers';
 import type { CosmosClientManager } from '@manifest-network/manifest-sdk';
 import type { SigningContext } from '../../ai/toolExecutor/types';
 
-vi.mock('../../config/fredCompatibility', () => ({ fredCompatibilityForProvider: () => 'pr240', getFredCompatibility: () => 'pr240' }));
 const boundary = vi.hoisted(() => ({ fetch: vi.fn(), releases: vi.fn(), provision: vi.fn(), wait: vi.fn() }));
 vi.mock('../../api/providerFetchAdapter', () => ({ providerFetch: boundary.fetch }));
 vi.mock('../../api/readClient', () => ({ getReadClient: vi.fn(async () => ({ query: {} })) }));
