@@ -47,8 +47,8 @@ Barney is a single-page React application that:
 The **Morpheus API** never returns a manifest or a signed transaction. It returns *tool calls*. Barney executes those tool calls locally — building manifests, signing on-chain messages, uploading payloads, and polling providers — and feeds the results back to the model.
 
 Every provider uses the same Fred maintenance contract. Restarts and updates
-retain a UUIDv4 and exact payload across retries. Recovery
-recovery metadata survives reload without persisting manifest secrets. Command
+retain a UUIDv4 and exact payload across retries. Recovery metadata
+survives reload without persisting manifest secrets. Command
 outcome is verified against release history separately from runtime readiness,
 which can recover after a failed replacement. See the
 [maintenance transaction boundary](docs/dev/transaction-boundary.md#fred-maintenance-eng-976).
