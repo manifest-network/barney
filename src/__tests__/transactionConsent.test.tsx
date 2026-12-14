@@ -196,8 +196,8 @@ describe('SDK transaction consent boundary', () => {
     deploy_app: { app_name: 'web', size: 'micro', skuUuid: 'sku', providerUuid: 'provider', providerUrl: 'https://provider.example' },
     stop_app: { app_name: 'web', leaseUuid: 'lease' },
     fund_credits: { amount: 1, address: ADDRESS },
-    restart_app: { app_name: 'web', leaseUuid: 'lease', providerUrl: 'https://provider.example' },
-    update_app: { app_name: 'web', leaseUuid: 'lease', providerUrl: 'https://provider.example' },
+    restart_app: { app_name: 'web', leaseUuid: 'lease', providerUrl: 'https://provider.example', idempotencyKey: crypto.randomUUID() },
+    update_app: { app_name: 'web', leaseUuid: 'lease', providerUrl: 'https://provider.example', idempotencyKey: crypto.randomUUID() },
     set_custom_domain: { app_name: 'web', leaseUuid: 'lease', customDomain: 'web.example.com', address: ADDRESS },
   } satisfies { [N in Exclude<TransactionToolName, 'batch_deploy'>]: TransactionPlan<N> };
 

@@ -1,5 +1,5 @@
 import { asLeaseUuid } from '@manifest-network/manifest-sdk';
-import { createMaintenanceIdempotencyKey, metaHashHex, ProviderApiError, restartApp, updateApp, waitForLeaseStatus } from '@manifest-network/manifest-sdk/deploy';
+import { metaHashHex, ProviderApiError, restartApp, updateApp, waitForLeaseStatus } from '@manifest-network/manifest-sdk/deploy';
 import { getLeaseProvision, getLeaseReleases } from '../../api/fred';
 import { browserEventTransport } from '../../api/eventTransport';
 import { AI_LEASE_WAIT_TIMEOUT_MS, AI_MAINTENANCE_PREPARATION_DETAIL_CHARS, FRED_POLL_INTERVAL_MS } from '../../config/constants';
@@ -59,7 +59,7 @@ function withReplayNotice(value: MaintenanceResult, operation: 'restart' | 'upda
   return { ...value, result: { success: true, data: { ...data, replayed: true, message: notice } } };
 }
 
-/** PR 240 commands are durable. Preserve their identity until command outcome,
+/** Maintenance commands are durable. Preserve their identity until command outcome,
  * independently of runtime health, has been established. Never auto-retry a POST. */
 export async function executeMaintenance(
   input: {
@@ -67,7 +67,7 @@ export async function executeMaintenance(
     app_name: string;
     leaseUuid: string;
     providerUrl: string;
-    idempotencyKey?: string;
+    idempotencyKey: string;
     manifest?: string;
     expectPending?: boolean;
     previousOperationKey?: string;
@@ -96,7 +96,7 @@ export async function executeMaintenance(
   let dispatchStarted = false;
   let accepted = false;
   let localDispatchError: unknown;
-  let recoveryKey = input.idempotencyKey;
+  const { idempotencyKey } = input;
   let reservation: MaintenanceCompletionReservation | undefined;
   const observationOnly = async (detail: string): Promise<MaintenanceResult> => {
     if (command) {
@@ -110,7 +110,7 @@ export async function executeMaintenance(
   const unconfirmed = async (detail: string): Promise<MaintenanceResult> => {
     try {
       const saved = getPendingMaintenanceOperation(address, providerUrl, leaseUuid, chainId);
-      if (!saved || saved.operation !== operation || saved.idempotencyKey !== recoveryKey) {
+      if (!saved || saved.operation !== operation || saved.idempotencyKey !== idempotencyKey) {
         return observationOnly(`${detail} ${dispatchStarted
           ? 'This attempt submitted a maintenance request; the provider may still retain a pending command.'
           : 'This attempt sent no maintenance request; an earlier command may still remain pending at the provider.'} ` +
@@ -149,9 +149,7 @@ export async function executeMaintenance(
   };
 
   try {
-    const priorResult = input.idempotencyKey
-      ? getCompletedMaintenance({ ...input, address, chainId, idempotencyKey: input.idempotencyKey })
-      : undefined;
+    const priorResult = getCompletedMaintenance({ ...input, address, chainId });
     if (priorResult) {
       assertCurrent();
       if (priorResult.payloadHash !== await metaHashHex(input.manifest ?? '')) {
@@ -170,9 +168,9 @@ export async function executeMaintenance(
         }
       } catch { cleanupFailed = true; }
       if (cleanupFailed) {
-        rememberMaintenanceRecoveryIntent({ address, chainId, providerUrl, leaseUuid, operation, idempotencyKey: input.idempotencyKey! });
+        rememberMaintenanceRecoveryIntent({ address, chainId, providerUrl, leaseUuid, operation, idempotencyKey });
         if (cleanupCommand) await markMaintenanceRecoveryAdvised(cleanupCommand, options.onMaintenanceRecoveryAdvice);
-        else options.onMaintenanceRecoveryAdvice?.(maintenanceRecoveryAdvice({ address, chainId, providerUrl, leaseUuid, operation, idempotencyKey: input.idempotencyKey! }));
+        else options.onMaintenanceRecoveryAdvice?.(maintenanceRecoveryAdvice({ address, chainId, providerUrl, leaseUuid, operation, idempotencyKey }));
       }
       try { assertCurrent(); } catch {
         return { outcome: 'cancelled', result: { success: false,
@@ -190,9 +188,8 @@ export async function executeMaintenance(
       throw new MaintenanceOperationSupersededError('The saved maintenance operation no longer exists; it may have been settled or superseded in another tab.');
     }
     else assertNewMaintenanceOperation({ ...input, address, chainId });
-    recoveryKey = pending?.idempotencyKey ?? recoveryKey ?? createMaintenanceIdempotencyKey();
     reservation = reserveMaintenanceCompletions([{
-      address, chainId, providerUrl, leaseUuid, operation, idempotencyKey: recoveryKey, recovery: !!pending,
+      address, chainId, providerUrl, leaseUuid, operation, idempotencyKey, recovery: !!pending,
     }], completionEpoch);
     if (!reservation) throw new MaintenanceOperationRefusalError(MAINTENANCE_CAPACITY_MESSAGE);
     existedBeforeAttempt = pending !== undefined;
@@ -201,7 +198,7 @@ export async function executeMaintenance(
       return unconfirmed('This retry has different manifest bytes from the saved command and was not sent.');
     }
     if (operation === 'update') {
-      const validationError = await validateManifestForProvider(input.manifest ?? '', providerUrl);
+      const validationError = await validateManifestForProvider(input.manifest ?? '');
       if (validationError) return { outcome: 'failed', result: { success: false, error: `${verb} could not be prepared: ${validationError}` } };
     }
     // A replay can acknowledge an old pending command while the source is still
@@ -210,7 +207,7 @@ export async function executeMaintenance(
       captureMaintenanceBaseline(await getLeaseReleases(providerUrl, leaseUuid, await token()));
     const prepared = await prepareMaintenanceOperation({
       address, providerUrl, leaseUuid, operation, chainId,
-      idempotencyKey: recoveryKey,
+      idempotencyKey,
       manifest: input.manifest,
       previousManifest: appRegistry.getAppByLease(address, leaseUuid)?.manifest,
       baselineReleaseVersions: baseline,
@@ -219,7 +216,6 @@ export async function executeMaintenance(
       recoveryIntentKey: input.recoveryIntentKey,
     });
     command = prepared.command;
-    recoveryKey = command.idempotencyKey;
     created = prepared.created;
     const registrySnapshot = structuredClone(appRegistry.getAppByLease(address, leaseUuid));
     const ctx = await buildBarneyCtx(clientManager, signing, { events: browserEventTransport });
@@ -247,7 +243,9 @@ export async function executeMaintenance(
     };
     onProgress({ phase: operation === 'restart' ? 'restarting' : 'updating', operation, detail: `${verb} requested...` });
     assertCurrent();
-    const callOptions = { pollOptions: false as const, providerUrl, signal, idempotencyKey: command.idempotencyKey, fredCompatibility: 'pr240' as const };
+    // Use the approved provider URL to avoid extra chain reads. Barney polls
+    // separately because runtime readiness alone cannot verify a replacement.
+    const callOptions = { pollOptions: false as const, providerUrl, signal, idempotencyKey: command.idempotencyKey };
     // SDK mints fresh ADR-036 authentication for every invocation, including
     // exact retries; it also retains the command handle in structured errors.
     if (operation === 'restart') {
@@ -451,7 +449,7 @@ export async function executeMaintenance(
       let retainPending = false;
       try {
         const saved = getPendingMaintenanceOperation(address, providerUrl, leaseUuid, chainId);
-        retainPending = !!saved && saved.idempotencyKey === recoveryKey && !!saved.dispatched;
+        retainPending = !!saved && saved.idempotencyKey === idempotencyKey && !!saved.dispatched;
       } catch {
         // A dispatched request with unreadable metadata still owns its slot.
         retainPending = dispatchStarted || existedBeforeAttempt;

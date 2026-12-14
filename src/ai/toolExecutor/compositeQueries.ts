@@ -193,7 +193,7 @@ export async function executeAppStatus(
 
   if (signing && options.clientManager) {
     try {
-      const ctx = await buildBarneyCtx(options.clientManager, signing, { operation: 'query' });
+      const ctx = await buildBarneyCtx(options.clientManager, signing);
       throwIfAborted(signal, 'app_status');
       const st = await appStatus(ctx, { address, leaseUuid: app.leaseUuid });
       throwIfAborted(signal, 'app_status');

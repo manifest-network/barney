@@ -28,8 +28,8 @@
     "postcss": "$postcss",
     "protobufjs": "7.6.6",
     "uuid": "11.1.1",
-    "ws@^7": "7.5.13",
-    "ws@^8": "8.22.0"
+    "ws@^7": "7.5.14",
+    "ws@^8": "8.23.1"
   },
   "dependencies": {
     "@chain-registry/types": "0.50.297",
@@ -38,8 +38,8 @@
     "@cosmos-kit/react": "2.22.3",
     "@cosmos-kit/web3auth": "npm:@manifest-network/web3auth@2.16.6-ll.1",
     "@interchain-ui/react": "1.26.3",
-    "@manifest-network/manifest-sdk": "0.24.0",
-    "@manifest-network/manifestjs": "4.0.0",
+    "@manifest-network/manifest-sdk": "0.26.0",
+    "@manifest-network/manifestjs": "5.0.0",
     "axios": "1.20.0",
     "clsx": "2.1.1",
     "focus-trap-react": "12.0.0",

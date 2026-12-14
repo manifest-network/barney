@@ -96,11 +96,10 @@ You attached an oversized manifest (raw input) or asked for a stack with too man
 ### Restart or update outcome is unconfirmed
 
 Check the app's status and releases. The provider may still execute a pending
-command after a timeout or lost response. On a PR240 provider (Fred v0.14 or later, including dev's), ask Barney to
+command after a timeout or lost response. Ask Barney to
 retry the same restart, or retry the update using only the app name; it recovers
 the saved command. For a bulk restart, retrying "all" recovers only unresolved
-restarts. Legacy v0.13 providers cannot deduplicate requests: inspect status and
-releases before deliberately submitting another command. Avoid changing the
+restarts. Avoid changing the
 update or automatically stopping and redeploying to resolve uncertainty.
 
 Barney keeps update contents in memory to protect secrets. After a browser

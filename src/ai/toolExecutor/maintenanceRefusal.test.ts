@@ -14,7 +14,7 @@ async function requestError(command: MaintenanceOperation, status: number, body:
   if (loseFirstResponse) fetch.mockRejectedValueOnce(new TypeError('Response lost after durable receipt was saved'));
   const providerToken = vi.fn(async () => 'fresh-auth');
   const ctx = { fetch, providerAuth: { providerToken } } as unknown as FredAuthCtx;
-  const opts = { providerUrl: command.providerUrl, idempotencyKey: command.idempotencyKey, fredCompatibility: 'pr240' as const, pollOptions: false as const };
+  const opts = { providerUrl: command.providerUrl, idempotencyKey: command.idempotencyKey, pollOptions: false as const };
   const invoke = () => command.operation === 'restart'
     ? restartApp(ctx, { address: command.address, leaseUuid: command.leaseUuid }, opts)
     : updateApp(ctx, { address: command.address, leaseUuid: command.leaseUuid, manifest: '{"image":"nginx"}' }, opts);

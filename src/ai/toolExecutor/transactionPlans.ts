@@ -21,11 +21,12 @@ export const creditAmountSchema = z.number().positive('Amount must be a positive
 );
 
 const stopEntry = z.strictObject({ app_name: name, leaseUuid: name });
+const maintenanceKey = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const restartEntry = stopEntry.extend({
   providerUrl,
-  idempotencyKey: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/).optional(),
-  previousOperationKey: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/).optional(),
-  recoveryIntentKey: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/).optional(),
+  idempotencyKey: maintenanceKey,
+  previousOperationKey: maintenanceKey.optional(),
+  recoveryIntentKey: maintenanceKey.optional(),
   expectPending: z.literal(true).optional(),
 });
 
@@ -75,6 +76,7 @@ const transactionPlanSchemas = {
   }),
 };
 
+export type RestartEntry = z.output<typeof restartEntry>;
 export type TransactionToolName = keyof typeof transactionPlanSchemas;
 export type TransactionPlan<N extends TransactionToolName> = z.output<typeof transactionPlanSchemas[N]>;
 

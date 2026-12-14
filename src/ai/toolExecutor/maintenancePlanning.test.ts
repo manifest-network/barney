@@ -10,7 +10,6 @@ import { completeMaintenanceOperation, getOrCreateMaintenanceOperation, markMain
 import { makeRegistry } from './testHelpers';
 import type { PayloadAttachment, SigningContext, ToolExecutorOptions } from './types';
 
-vi.mock('../../config/fredCompatibility', () => ({ fredCompatibilityForProvider: () => 'pr240' }));
 vi.mock('../../api/providerFetchAdapter', () => ({ providerFetch: vi.fn() }));
 vi.mock('../../api/fred', async (original) => ({ ...await original<typeof import('../../api/fred')>(), getLeaseProvision: vi.fn(), getLeaseReleases: vi.fn() }));
 vi.mock('./capabilityCtx', () => ({ buildBarneyCtx: vi.fn().mockResolvedValue({}) }));
