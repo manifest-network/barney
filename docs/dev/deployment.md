@@ -24,6 +24,8 @@ Pin an exact tag in production. Pre-release tags do not update `:latest`.
 SDK 0.26.0 uses the maintenance contract shared by Fred 0.14.3 and 0.15.0.
 Upgrade providers still running Fred 0.13 before rolling out this build.
 Remove `PUBLIC_FRED_COMPATIBILITY` from container and build configuration.
+The container logs a warning and continues startup if the old setting selects
+`v0.13` globally or for any provider. A `pr240`-only setting is ignored silently.
 Barney now validates manifests with the same rules for every provider and
 sends an `Idempotency-Key` on every restart and update.
 
